@@ -1,0 +1,82 @@
+namespace evoworld
+
+// Text shown in the HUD. Nothing here changes the simulation.
+
+pub fn species_name(s: Species) -> str {
+    match s { .Prey => "prey", .Predator => "hunter", .Scavenger => "scavenger" }
+}
+
+pub fn describe(e: Event) -> str {
+    let what = match e.what {
+        .Born { id, parent, species } => {
+            let name = species_name(species)
+            "$name #$id born to #$parent"
+        }
+        .Died { id, species, cause } => {
+            let name = species_name(species)
+            match cause {
+            .Starved => "$name #$id starved",
+            .OldAge => "$name #$id died of old age",
+            .Eaten { by } => "$name #$id eaten by #$by",
+            }
+        }
+        .DroughtStart { length } => "drought begins ($length ticks)",
+        .DroughtEnd => "drought ends",
+        .Extinct { species } => {
+            let name = species_name(species)
+            "$name went extinct"
+        }
+    }
+    "t${e.tick}  $what"
+}
+
+/// Total of each gene across one species.
+@derive(Copy)
+pub struct GeneTotals {
+    pub count: u64,
+    pub sense: u64,
+    pub split_at: u64,
+}
+
+pub fn World.gene_totals(w: World, species: Species) -> GeneTotals {
+    let g = GeneTotals { count: 0, sense: 0, split_at: 0 }
+    for o in w.organisms {
+        if o.species == species {
+            g.count += 1
+            g.sense += o.genes.sense
+            g.split_at += o.genes.split_at
+        }
+    }
+    g
+}
+
+// Fixed-width number formats, so readouts never shift sideways.
+
+pub fn padded(v: u64, width: u64) -> str {
+    let s = "$v"
+    let out = ""
+    for _ in s.len()..width { out.push("0") }
+    out.push(s)
+    out
+}
+
+/// The lowest `width` hex digits of `v`.
+pub fn hex(v: u64, width: u64) -> str {
+    let marks = "0123456789ABCDEF"
+    let out = ""
+    for i in 0..width {
+        let d = (v >> ((width - 1 - i) * 4)) & 15
+        out.push(marks[d..d + 1])
+    }
+    out
+}
+
+/// A short display code for an organism. Codes can repeat; ids never do.
+pub fn unit_code(id: u64) -> str { hex(std.rand.splitmix_mix(id), 4) }
+
+/// Average sense and breeding threshold of a species.
+pub fn World.gene_summary(w: World, species: Species) -> str {
+    let g = w.gene_totals(species)
+    if g.count == 0 { return "SIGNAL LOST" }
+    "SENSE ${g.sense / g.count} // BREEDS AT ${padded(g.split_at / g.count, 3)}"
+}

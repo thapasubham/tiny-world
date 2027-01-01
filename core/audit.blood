@@ -1,0 +1,72 @@
+namespace evoworld
+
+// Read-only checks: invariants and the state fingerprint.
+
+/// Every broken invariant, as text. An empty list means the world is consistent.
+pub fn World.violations(w: World) -> Vec<str> {
+    let bad: Vec<str> = []
+    let held: u64 = 0
+    for g in w.grass {
+        if g > GRASS_CAP { bad.push("grass cell over capacity") }
+        held += g
+    }
+    for c in w.carrion {
+        if c > CARRION_CAP { bad.push("carrion cell over capacity") }
+        held += c
+    }
+    let last: u64 = 0
+    for o in w.organisms {
+        held += o.energy
+        if o.energy > ENERGY_CAP { bad.push("organism ${o.id} over energy cap") }
+        if o.x >= WIDTH || o.y >= HEIGHT { bad.push("organism ${o.id} out of bounds") }
+        if o.id <= last || o.id >= w.next_id { bad.push("organism ids out of order") }
+        last = o.id
+    }
+    if held + w.energy_out != w.energy_in { bad.push("energy ledger does not balance") }
+    if w.prey.founders + w.prey.born != w.prey.died + w.count(.Prey) { bad.push("prey count inconsistent") }
+    if w.predators.founders + w.predators.born != w.predators.died + w.count(.Predator) {
+        bad.push("predator count inconsistent")
+    }
+    if w.scavengers.founders + w.scavengers.born != w.scavengers.died + w.count(.Scavenger) {
+        bad.push("scavenger count inconsistent")
+    }
+    bad
+}
+
+pub fn World.broken(w: World) -> bool { !w.violations().is_empty() }
+
+@overflow(wrap)
+priv fn mix(h: u64, v: u64) -> u64 { (h ^ v) * 1099511628211 }
+
+/// A digest of the whole state: equal runs give equal fingerprints.
+pub fn World.fingerprint(w: World) -> u64 {
+    let h: u64 = 14695981039346656037
+    h = mix(h, w.tick)
+    h = mix(h, w.drought_left)
+    h = mix(h, w.energy_in)
+    h = mix(h, w.energy_out)
+    h = mix(h, w.next_id)
+    h = mix(h, w.prey.born)
+    h = mix(h, w.prey.died)
+    h = mix(h, w.predators.born)
+    h = mix(h, w.predators.died)
+    for g in w.grass { h = mix(h, g) }
+    // Left out without scavengers, so two-species fingerprints stay as they were.
+    if w.config.scavengers > 0 {
+        h = mix(h, w.scavengers.born)
+        h = mix(h, w.scavengers.died)
+        for c in w.carrion { h = mix(h, c) }
+    }
+    for o in w.organisms {
+        h = mix(h, o.id)
+        h = mix(h, o.parent)
+        h = mix(h, match o.species { .Prey => 1, .Predator => 2, .Scavenger => 3 })
+        h = mix(h, o.born_at)
+        h = mix(h, o.x * 1000 + o.y)
+        h = mix(h, o.energy)
+        h = mix(h, o.age)
+        h = mix(h, o.resting)
+        h = mix(h, o.genes.sense * 1000000 + o.genes.bite * 1000 + o.genes.split_at)
+    }
+    h
+}

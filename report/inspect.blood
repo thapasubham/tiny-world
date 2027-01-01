@@ -1,0 +1,72 @@
+namespace evoworld
+
+// What the inspector shows about one organism, worked out from the world and
+// the event log. Nothing here changes the simulation.
+
+@derive(Copy, Eq)
+pub enum Activity { Foraging, Fleeing, Hunting, Searching, Sated, Digesting, Scavenging }
+
+@derive(Copy)
+pub struct Dossier {
+    /// Index into `World.organisms`, valid until the world next changes.
+    pub at: u64,
+    pub activity: Activity,
+    /// The founder this organism descends from.
+    pub lineage: u64,
+    pub children: u64,
+}
+
+/// What the organism at `i` would do on its next turn, judging by what it can
+/// see now.
+pub fn World.activity(w: World, i: u64) -> Activity {
+    let sense = w.organisms[i].genes.sense
+    if w.organisms[i].species == .Prey {
+        if w.nearest(i, .Predator, sense).is_some() { .Fleeing } else { .Foraging }
+    } else if w.organisms[i].species == .Scavenger {
+        if w.carrion_near(i, sense * 2) { .Scavenging } else { .Searching }
+    } else if w.organisms[i].resting > 0 {
+        .Digesting
+    } else if w.organisms[i].energy >= SATED {
+        .Sated
+    } else if w.nearest(i, .Prey, sense).is_some() {
+        .Hunting
+    } else {
+        .Searching
+    }
+}
+
+fn World.carrion_near(w: World, i: u64, range: u64) -> bool {
+    let x = w.organisms[i].x
+    let y = w.organisms[i].y
+    for cy in std.num.max(y, range) - range..std.num.min(HEIGHT, y + range + 1) {
+        for cx in std.num.max(x, range) - range..std.num.min(WIDTH, x + range + 1) {
+            if w.carrion[cy * WIDTH + cx] > 0 { return true }
+        }
+    }
+    false
+}
+
+/// `None` once the organism has died or if it never existed.
+pub fn Timeline.dossier(t: Timeline, id: u64) -> Option<Dossier> {
+    let children: u64 = 0
+    let lineage = id
+    // Newest first, so each birth found leads on to an older one.
+    for back in 0..t.log.len() {
+        if t.log[t.log.len() - 1 - back].what is .Born { id: child, parent, .. } {
+            if parent == id { children += 1 }
+            if child == lineage { lineage = parent }
+        }
+    }
+    for i in 0..t.world.organisms.len() {
+        if t.world.organisms[i].id == id { return .Some(Dossier { at: i, activity: t.world.activity(i), lineage, children }) }
+    }
+    .None
+}
+
+/// The log line for an organism's death, or an empty string.
+pub fn Timeline.fate(t: Timeline, id: u64) -> str {
+    for e in t.log {
+        if e.what is .Died { id: dead, .. } && dead == id { return describe(e) }
+    }
+    ""
+}

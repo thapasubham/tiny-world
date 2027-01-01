@@ -1,0 +1,45 @@
+namespace evoworld
+
+// Pure energy rules: energy moves or is burned, never created.
+
+pub const ENERGY_CAP: u64 = 250
+pub const GRASS_CAP: u64 = 20
+pub const CARRION_CAP: u64 = 60
+
+/// Moves up to `want` units from `from` into `to`, never past `cap`.
+pub fn transfer(mut from: u64, mut to: u64, want: u64, cap: u64) {
+    let room = if to < cap { cap - to } else { 0 }
+    let n = std.num.min(std.num.min(from, want), room)
+    from -= n
+    to += n
+}
+
+/// Burns up to `cost` energy into the sink.
+pub fn burn(mut energy: u64, mut sink: u64, cost: u64) {
+    let n = std.num.min(energy, cost)
+    energy -= n
+    sink += n
+}
+
+/// A predator takes what it can hold; the rest of the carcass is lost.
+pub fn devour(mut prey: u64, mut predator: u64, mut sink: u64) {
+    transfer(mut prey, mut predator, prey, ENERGY_CAP)
+    sink += prey
+    prey = 0
+}
+
+/// Leaves up to `want` units behind as carrion; what the cell cannot hold is lost.
+pub fn shed(mut from: u64, mut cell: u64, mut sink: u64, want: u64) {
+    let n = std.num.min(from, want)
+    let kept = std.num.min(n, if cell < CARRION_CAP { CARRION_CAP - cell } else { 0 })
+    from -= n
+    cell += kept
+    sink += n - kept
+}
+
+/// Splits a parent's energy and returns the child's share.
+pub fn split(mut parent: u64) -> u64 {
+    let child = parent / 2
+    parent -= child
+    child
+}

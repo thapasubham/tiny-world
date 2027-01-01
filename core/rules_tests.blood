@@ -1,0 +1,15 @@
+namespace evoworld
+
+test "energy rules conserve and respect the cap" {
+    verify.property(seed: 5, trials: 500) { mut t =>
+        let from = t.pick(ENERGY_CAP + 1)
+        let to = t.pick(ENERGY_CAP + 1)
+        let total = from + to
+        transfer(mut from, mut to, t.pick(1000), ENERGY_CAP)
+        let prey = from
+        let hunter = to
+        let sink: u64 = 0
+        devour(mut prey, mut hunter, mut sink)
+        from + to == total && prey == 0 && hunter <= ENERGY_CAP && hunter + sink == total
+    }
+}

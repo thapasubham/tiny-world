@@ -1,0 +1,119 @@
+namespace evoworld
+
+// The HUD's palette and drawing primitives, all in points.
+
+pub const INK_BLACK: u32 = 0x080A09
+pub const INK_LIME: u32 = 0xC2FE0B
+pub const INK_HOT: u32 = 0xFF4A1C
+pub const INK_WHITE: u32 = 0xF0F4EC
+pub const INK_CYAN: u32 = 0x3EE8FF
+pub const INK_AMBER: u32 = 0xFFC21A
+pub const INK_GREY: u32 = 0xA9B3A2
+
+priv const SIDES: u64 = 12
+
+pub fn ink(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
+
+pub fn tint(rgb: u32, alpha: f32) -> ui.Color { ui.Color.from_rgb(rgb, alpha) }
+
+pub fn tri(mut out: Vec<ui.engine.TriInst>, a: (f32, f32), b: (f32, f32), c: (f32, f32), colour: ui.Color, hard: u32) {
+    out.push(ui.engine.tri_solid(a.0, a.1, b.0, b.1, c.0, c.1, colour, 1.0, ui.engine.NO_CLIP, hard))
+}
+
+pub fn quad(mut out: Vec<ui.engine.TriInst>, x: f32, y: f32, w: f32, h: f32, colour: ui.Color) {
+    // The shared diagonal is hard so no seam shows through.
+    tri(mut out, (x, y), (x + w, y), (x + w, y + h), colour, ui.engine.TRI_SHARP_CA)
+    tri(mut out, (x, y), (x + w, y + h), (x, y + h), colour, ui.engine.TRI_SHARP_AB)
+}
+
+priv fn wedges(mut out: Vec<ui.engine.TriInst>, cx: f32, cy: f32, r: f32, colour: ui.Color, overlap: f32) {
+    let inner = ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_CA
+    for i in 0..SIDES {
+        let a = i.to_f32() * 6.2831855 / SIDES.to_f32()
+        let b = (i + 1).to_f32() * 6.2831855 / SIDES.to_f32() + overlap
+        tri(mut out, (cx, cy), (cx + r * std.f32.cos(a), cy + r * std.f32.sin(a)), (cx + r * std.f32.cos(b), cy + r * std.f32.sin(b)), colour, inner)
+    }
+}
+
+/// A solid disc. Wedges overlap a little so no seam shows between them.
+pub fn disc(mut out: Vec<ui.engine.TriInst>, cx: f32, cy: f32, r: f32, colour: ui.Color) {
+    wedges(mut out, cx, cy, r, colour, 0.06)
+}
+
+/// A see-through disc. Wedges must not overlap, or the overlaps show as spokes.
+pub fn halo(mut out: Vec<ui.engine.TriInst>, cx: f32, cy: f32, r: f32, colour: ui.Color) {
+    wedges(mut out, cx, cy, r, colour, 0.0)
+}
+
+/// Four L-shaped corners around a box.
+pub fn brackets(mut out: Vec<ui.engine.TriInst>, x: f32, y: f32, w: f32, h: f32, arm: f32, thick: f32, colour: ui.Color) {
+    let right = x + w
+    let bottom = y + h
+    quad(mut out, x, y, arm, thick, colour)
+    quad(mut out, x, y, thick, arm, colour)
+    quad(mut out, right - arm, y, arm, thick, colour)
+    quad(mut out, right - thick, y, thick, arm, colour)
+    quad(mut out, x, bottom - thick, arm, thick, colour)
+    quad(mut out, x, bottom - arm, thick, arm, colour)
+    quad(mut out, right - arm, bottom - thick, arm, thick, colour)
+    quad(mut out, right - thick, bottom - arm, thick, arm, colour)
+}
+
+/// Slanted warning stripes filling a strip.
+pub fn stripes(mut out: Vec<ui.engine.TriInst>, x: f32, y: f32, w: f32, h: f32, colour: ui.Color) {
+    let i: u64 = 0
+    while i.to_f32() * 14.0 + h + 7.0 <= w {
+        let left = x + i.to_f32() * 14.0
+        tri(mut out, (left + h, y), (left + h + 7.0, y), (left + 7.0, y + h), colour, ui.engine.TRI_SHARP_CA)
+        tri(mut out, (left + h, y), (left + 7.0, y + h), (left, y + h), colour, ui.engine.TRI_SHARP_AB)
+        i += 1
+    }
+}
+
+/// A straight stroke `thick` points wide.
+pub fn line(mut out: Vec<ui.engine.TriInst>, a: (f32, f32), b: (f32, f32), thick: f32, colour: ui.Color) {
+    let dx = b.0 - a.0
+    let dy = b.1 - a.1
+    let length = std.f32.sqrt(dx * dx + dy * dy)
+    if length < 0.01 { return }
+    let nx = 0.0 - dy / length * thick * 0.5
+    let ny = dx / length * thick * 0.5
+    let p = (a.0 + nx, a.1 + ny)
+    let q = (b.0 + nx, b.1 + ny)
+    let r = (b.0 - nx, b.1 - ny)
+    let s = (a.0 - nx, a.1 - ny)
+    tri(mut out, p, q, r, colour, ui.engine.TRI_SHARP_CA)
+    tri(mut out, p, r, s, colour, ui.engine.TRI_SHARP_AB)
+}
+
+/// A circle outline made of `sides` straight strokes.
+pub fn ring(mut out: Vec<ui.engine.TriInst>, cx: f32, cy: f32, r: f32, sides: u64, thick: f32, colour: ui.Color) {
+    for i in 0..sides {
+        let a = i.to_f32() * 6.2831855 / sides.to_f32()
+        let b = (i + 1).to_f32() * 6.2831855 / sides.to_f32()
+        line(mut out, (cx + r * std.f32.cos(a), cy + r * std.f32.sin(a)), (cx + r * std.f32.cos(b), cy + r * std.f32.sin(b)), thick, colour)
+    }
+}
+
+/// Four short strokes pointing at a centre, from radius `inner` to `outer`.
+pub fn ticks(mut out: Vec<ui.engine.TriInst>, cx: f32, cy: f32, inner: f32, outer: f32, thick: f32, colour: ui.Color) {
+    line(mut out, (cx - outer, cy), (cx - inner, cy), thick, colour)
+    line(mut out, (cx + inner, cy), (cx + outer, cy), thick, colour)
+    line(mut out, (cx, cy - outer), (cx, cy - inner), thick, colour)
+    line(mut out, (cx, cy + inner), (cx, cy + outer), thick, colour)
+}
+
+/// A soft halo, bright in the middle and gone at radius `r`: the bloom around
+/// anything that gives off light.
+pub fn glow(mut out: Vec<ui.engine.TriInst>, cx: f32, cy: f32, r: f32, rgb: u32, strength: f32) {
+    let inner = ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_CA
+    let none = ui.engine.tri_solid(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ui.Color.clear(), 1.0, ui.engine.NO_CLIP, 0).ink_a
+    for i in 0..SIDES {
+        let a = i.to_f32() * 6.2831855 / SIDES.to_f32()
+        let b = (i + 1).to_f32() * 6.2831855 / SIDES.to_f32()
+        let wedge = ui.engine.tri_solid(cx, cy, cx + r * std.f32.cos(a), cy + r * std.f32.sin(a), cx + r * std.f32.cos(b), cy + r * std.f32.sin(b), tint(rgb, strength), 1.0, ui.engine.NO_CLIP, inner)
+        wedge.ink_b = none
+        wedge.ink_c = none
+        out.push(wedge)
+    }
+}

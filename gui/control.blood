@@ -1,0 +1,321 @@
+namespace evoworld
+
+// What the window's buttons, keys and pointer do. No drawing here, so it can be
+// tested without opening a window. The simulation only ever moves through
+// Timeline; camera and motion state affect the picture alone.
+
+pub const FRAME_MS: i64 = 33
+/// Simulation ticks per second at speed 1.
+pub const TICK_RATE: u64 = 5
+pub const MAX_SPEED: u64 = 32
+pub const JUMP: u64 = 50
+/// How many animation frames an effect lasts.
+pub const FLASH_FRAMES: u64 = 14
+priv const MAX_FLASHES: u64 = 40
+/// Founders when scavengers are switched on.
+pub const SCAVENGER_FOUNDERS: u64 = 14
+priv const SEED_DIGITS: u64 = 9
+
+@derive(Copy, Eq)
+pub enum FlashKind { Kill, Birth }
+
+/// A short-lived mark where something happened, in cells.
+@derive(Copy)
+pub struct Flash {
+    pub kind: FlashKind,
+    pub x: f32,
+    pub y: f32,
+    pub age: u64,
+}
+
+/// Where an organism stood before the latest tick.
+@derive(Copy)
+pub struct Spot {
+    pub id: u64,
+    pub x: u64,
+    pub y: u64,
+}
+
+@derive(Copy)
+pub struct Press {
+    pub start_x: f32,
+    pub start_y: f32,
+    pub x: f32,
+    pub y: f32,
+    pub dragged: bool,
+}
+
+pub struct Session {
+    pub timeline: Timeline,
+    /// World B, kept at the same tick as `timeline` while comparing.
+    pub rival: Timeline,
+    pub comparing: bool,
+    /// Whether runs start with scavengers; changing it restarts them.
+    pub scavengers: bool,
+    /// A view filter only: the simulation is the same either way.
+    pub show_scavengers: bool,
+    /// Soft halos around creatures and effects. A view setting only.
+    pub bloom: bool,
+    /// What has been typed into the seed box, digits only.
+    pub seed_text: str,
+    pub playing: bool,
+    /// Multiplier on `TICK_RATE`.
+    pub speed: u64,
+    /// Bumped on every play, so a timer from an earlier play is ignored.
+    pub run: u64,
+    /// Organism shown in the inspector, or 0 for none.
+    pub selected: u64,
+    pub camera: Camera,
+    pub press: Option<Press>,
+    /// Progress toward the next tick, in thousandths.
+    pub phase: u64,
+    /// Positions one tick ago, in id order; empty when there is nothing to blend.
+    pub before: Vec<Spot>,
+    pub flashes: Vec<Flash>,
+    /// Frames played, for pulsing effects.
+    pub clock: u64,
+}
+
+pub enum Msg {
+    TogglePlay,
+    Step,
+    Back,
+    JumpBack,
+    JumpForward,
+    Restart,
+    Slower,
+    Faster,
+    PrevSeed,
+    NextSeed,
+    Fit,
+    ToggleCompare,
+    RivalPrevSeed,
+    RivalNextSeed,
+    LessMutation,
+    MoreMutation,
+    SeedTyped { text: str },
+    LoadSeed,
+    ToggleScavengers,
+    FilterScavengers,
+    ToggleBloom,
+    PointerDown { x: f32, y: f32 },
+    PointerMove { x: f32, y: f32 },
+    PointerUp { x: f32, y: f32 },
+    PointerCancel,
+    Zoom { x: f32, y: f32, closer: bool },
+    Frame { run: u64 },
+}
+
+pub fn Session.new(seed: u64) -> Session {
+    Session {
+        timeline: Timeline.new(Config { seed, scavengers: SCAVENGER_FOUNDERS }),
+        rival: Timeline.new(Config { seed, mutation: RIVAL_MUTATION, scavengers: SCAVENGER_FOUNDERS }),
+        comparing: false, scavengers: true, show_scavengers: true, seed_text: "", bloom: true, playing: false, speed: 1, run: 0, selected: 0,
+        camera: Camera.fit(), press: .None, phase: 0, before: [], flashes: [], clock: 0,
+    }
+}
+
+fn Session.founders(s: Session) -> u64 { if s.scavengers { SCAVENGER_FOUNDERS } else { 0 } }
+
+fn Session.load(mut s: Session, seed: u64) {
+    let scavengers = s.founders()
+    s.timeline = Timeline.new(Config { seed, scavengers })
+    // World B follows to the new seed and keeps its mutation rate.
+    let mutation = s.rival.world.config.mutation
+    s.rival = Timeline.new(Config { seed, mutation, scavengers })
+    s.playing = false
+    s.selected = 0
+    s.before.clear()
+    s.flashes.clear()
+}
+
+fn Session.move_to(mut s: Session, tick: u64) {
+    s.playing = false
+    s.before.clear()
+    s.flashes.clear()
+    // A single step forward shows what happened during it.
+    let one_step = tick == s.timeline.world.tick + 1
+    s.timeline.seek(tick)
+    if one_step { s.spark() }
+}
+
+/// Adds effects for the latest tick's kills and births.
+fn Session.spark(mut s: Session) {
+    for e in s.timeline.world.events {
+        let found: Option<(FlashKind, u64)> = match e.what {
+            .Born { id, .. } => .Some((.Birth, id)),
+            .Died { cause, .. } => match cause {
+                .Eaten { by } => .Some((.Kill, by)),
+                _ => .None,
+            },
+            _ => .None,
+        }
+        let .Some(mark) = found else { continue }
+        for o in s.timeline.world.organisms {
+            if o.id == mark.1 && s.flashes.len() < MAX_FLASHES {
+                s.flashes.push(Flash { kind: mark.0, x: o.x.to_f32() + 0.5, y: o.y.to_f32() + 0.5, age: 0 })
+            }
+        }
+    }
+}
+
+fn Session.remember(mut s: Session) {
+    s.before.clear()
+    for o in s.timeline.world.organisms { s.before.push(Spot { id: o.id, x: o.x, y: o.y }) }
+}
+
+/// One animation frame: advance whole ticks as they fall due.
+fn Session.animate(mut s: Session) {
+    s.clock += 1
+    for f in mut s.flashes { f.age += 1 }
+    s.flashes.retain { f => f.age < FLASH_FRAMES }
+    s.phase += s.speed * TICK_RATE * FRAME_MS.to_u64()
+    let due = s.phase / 1000
+    if due == 0 { return }
+    s.phase = s.phase % 1000
+    s.timeline.seek(s.timeline.world.tick + due - 1)
+    s.remember()
+    s.timeline.advance()
+    s.spark()
+}
+
+/// Where to draw an organism, in cells, blending from its previous position.
+pub fn Session.position(s: Session, o: Organism) -> (f32, f32) {
+    let x = o.x.to_f32() + 0.5
+    let y = o.y.to_f32() + 0.5
+    if !s.playing { return (x, y) }
+    // Ids only increase, so `before` can be searched by halving.
+    let lo: u64 = 0
+    let hi = s.before.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if s.before[mid].id < o.id { lo = mid + 1 } else { hi = mid }
+    }
+    if lo == s.before.len() || s.before[lo].id != o.id { return (x, y) }
+    let from = s.before[lo]
+    let t = s.phase.to_f32() / 1000.0
+    let fx = from.x.to_f32() + 0.5
+    let fy = from.y.to_f32() + 0.5
+    (fx + (x - fx) * t, fy + (y - fy) * t)
+}
+
+/// Selects the organism drawn nearest the pointer, predators winning ties.
+fn Session.pick(mut s: Session, sx: f32, sy: f32) {
+    let wx = s.camera.to_world_x(sx)
+    let wy = s.camera.to_world_y(sy)
+    let best: f32 = 0.64
+    let found: u64 = 0
+    for o in s.timeline.world.organisms {
+        if o.species == .Scavenger && !s.show_scavengers { continue }
+        let at = s.position(o)
+        let dx = at.0 - wx
+        let dy = at.1 - wy
+        let d = dx * dx + dy * dy
+        if d < best || (d <= best && o.species == .Predator) {
+            best = d
+            found = o.id
+        }
+    }
+    s.selected = found
+}
+
+fn Session.pointer_move(mut s: Session, x: f32, y: f32) {
+    let .Some(p) = s.press else { return }
+    let dragged = p.dragged || !is_click(x - p.start_x, y - p.start_y)
+    if dragged { s.camera.drag(x - p.x, y - p.y) }
+    s.press = .Some(Press { x, y, dragged, ..p })
+}
+
+fn Session.reload_rival(mut s: Session, seed: u64, mutation: u64) {
+    let scavengers = s.founders()
+    s.rival = Timeline.new(Config { seed, mutation, scavengers })
+}
+
+/// The digits of `text`, as many as a seed may have.
+fn digits(text: str) -> str {
+    let out = ""
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c >= 48 && c <= 57 && out.len() < SEED_DIGITS { out.push(text[i..i + 1]) }
+    }
+    out
+}
+
+/// Starts the typed seed; an empty box does nothing.
+fn Session.load_typed(mut s: Session) {
+    if s.seed_text.is_empty() { return }
+    let seed = std.num.parse_u64(s.seed_text) catch {
+        std.Malformed { .. } => return,
+        std.Overflow { .. } => return,
+    }
+    s.load(seed)
+    s.seed_text = ""
+}
+
+pub fn Session.update(mut s: Session, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    s.apply(msg, mut cmds)
+    if s.comparing { s.rival.seek(s.timeline.world.tick) }
+}
+
+fn Session.apply(mut s: Session, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    // The map is not interactive while two worlds share the frame.
+    if s.comparing && (msg is .PointerDown { .. } | .Zoom { .. }) { return }
+    let rival = s.rival.world.config
+    let tick = s.timeline.world.tick
+    match msg {
+        .TogglePlay => {
+            s.playing = !s.playing
+            if s.playing {
+                s.run += 1
+                s.phase = 0
+                s.remember()
+                cmds.after(std.time.millis(FRAME_MS), .Frame { run: s.run })
+            }
+        }
+        .Frame { run } => {
+            if s.playing && run == s.run {
+                s.animate()
+                cmds.after(std.time.millis(FRAME_MS), .Frame { run })
+            }
+        }
+        .Step => s.move_to(tick + 1),
+        .Back => s.move_to(std.num.max(tick, 1) - 1),
+        .JumpBack => s.move_to(std.num.max(tick, JUMP) - JUMP),
+        .JumpForward => s.move_to(tick + JUMP),
+        .Restart => s.move_to(0),
+        .Slower => { s.speed = std.num.max(s.speed / 2, 1) }
+        .Faster => { s.speed = std.num.min(s.speed * 2, MAX_SPEED) }
+        .PrevSeed => s.load(std.num.max(s.timeline.world.config.seed, 1) - 1),
+        .NextSeed => s.load(s.timeline.world.config.seed + 1),
+        .Fit => { s.camera = Camera.fit() }
+        .ToggleCompare => {
+            s.comparing = !s.comparing
+            s.press = .None
+            s.selected = 0
+        }
+        .RivalPrevSeed => s.reload_rival(std.num.max(rival.seed, 1) - 1, rival.mutation),
+        .RivalNextSeed => s.reload_rival(rival.seed + 1, rival.mutation),
+        .LessMutation => s.reload_rival(rival.seed, std.num.max(rival.mutation, MUTATION_STEP) - MUTATION_STEP),
+        .MoreMutation => s.reload_rival(rival.seed, std.num.min(rival.mutation + MUTATION_STEP, 100)),
+        .SeedTyped { text } => { s.seed_text = digits(text) }
+        .LoadSeed => s.load_typed(),
+        .ToggleScavengers => {
+            s.scavengers = !s.scavengers
+            let rival_seed = s.rival.world.config.seed
+            s.load(s.timeline.world.config.seed)
+            s.reload_rival(rival_seed, s.rival.world.config.mutation)
+        }
+        .ToggleBloom => { s.bloom = !s.bloom }
+        .FilterScavengers => { s.show_scavengers = !s.show_scavengers }
+        .PointerDown { x, y } => { s.press = .Some(Press { start_x: x, start_y: y, x, y, dragged: false }) }
+        .PointerMove { x, y } => s.pointer_move(x, y),
+        .PointerUp { x, y } => {
+            if s.press is .Some(p) {
+                if !p.dragged { s.pick(x, y) }
+            }
+            s.press = .None
+        }
+        .PointerCancel => { s.press = .None }
+        .Zoom { x, y, closer } => s.camera.zoom_at(x, y, closer),
+    }
+}

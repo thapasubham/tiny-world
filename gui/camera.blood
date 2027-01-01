@@ -1,0 +1,77 @@
+namespace evoworld
+
+// Where the viewport looks. World positions are in cells; screen positions are
+// in points from the viewport's top-left corner.
+
+pub const VIEW_W: f32 = 1280.0
+pub const VIEW_H: f32 = 660.0
+/// Points per cell at zoom 1, chosen so the whole world fits beside the HUD.
+pub const CELL_PT: f32 = 24.0
+// The grid frame the map is shown in.
+pub const GRID_X: f32 = 16.0
+pub const GRID_Y: f32 = 96.0
+pub const GRID_RIGHT: f32 = 976.0
+pub const GRID_BOTTOM: f32 = 528.0
+pub const MAX_ZOOM: f32 = 6.0
+const ZOOM_STEP: f32 = 1.2
+/// A press that moves less than this is a click, not a drag.
+const CLICK_SLOP: f32 = 4.0
+
+@derive(Copy)
+pub struct Camera {
+    pub zoom: f32,
+    /// World position shown at the viewport's top-left corner.
+    pub x: f32,
+    pub y: f32,
+}
+
+pub fn Camera.fit() -> Camera { Camera { zoom: 1.0, x: 0.0 - GRID_X / CELL_PT, y: 0.0 - GRID_Y / CELL_PT } }
+
+/// Whether a screen point is outside the grid frame.
+pub fn on_hud(x: f32, y: f32) -> bool { x < GRID_X || x > GRID_RIGHT || y < GRID_Y || y > GRID_BOTTOM }
+
+pub fn Camera.scale(c: Camera) -> f32 { CELL_PT * c.zoom }
+
+pub fn Camera.to_screen_x(c: Camera, wx: f32) -> f32 { (wx - c.x) * c.scale() }
+
+pub fn Camera.to_screen_y(c: Camera, wy: f32) -> f32 { (wy - c.y) * c.scale() }
+
+pub fn Camera.to_world_x(c: Camera, sx: f32) -> f32 { sx / c.scale() + c.x }
+
+pub fn Camera.to_world_y(c: Camera, sy: f32) -> f32 { sy / c.scale() + c.y }
+
+priv fn within(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+/// Keeps the world filling the grid frame.
+fn Camera.settle(mut c: Camera) {
+    let min_x = 0.0 - GRID_X / c.scale()
+    let min_y = 0.0 - GRID_Y / c.scale()
+    let max_x = WIDTH.to_f32() - GRID_RIGHT / c.scale()
+    let max_y = HEIGHT.to_f32() - GRID_BOTTOM / c.scale()
+    c.x = within(c.x, min_x, if max_x > min_x { max_x } else { min_x })
+    c.y = within(c.y, min_y, if max_y > min_y { max_y } else { min_y })
+}
+
+/// Zooms one notch while the world point under the pointer stays put.
+pub fn Camera.zoom_at(mut c: Camera, sx: f32, sy: f32, closer: bool) {
+    let wx = c.to_world_x(sx)
+    let wy = c.to_world_y(sy)
+    let next = if closer { c.zoom * ZOOM_STEP } else { c.zoom / ZOOM_STEP }
+    c.zoom = within(next, 1.0, MAX_ZOOM)
+    c.x = wx - sx / c.scale()
+    c.y = wy - sy / c.scale()
+    c.settle()
+}
+
+/// Moves the view so the world follows a drag of `(dx, dy)` points.
+pub fn Camera.drag(mut c: Camera, dx: f32, dy: f32) {
+    c.x -= dx / c.scale()
+    c.y -= dy / c.scale()
+    c.settle()
+}
+
+pub fn is_click(dx: f32, dy: f32) -> bool {
+    dx < CLICK_SLOP && dx > -CLICK_SLOP && dy < CLICK_SLOP && dy > -CLICK_SLOP
+}

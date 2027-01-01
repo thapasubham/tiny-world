@@ -1,0 +1,45 @@
+namespace evoworld
+
+test "a dossier traces lineage back to a founder" {
+    let t = Timeline.new(Config { seed: 1 })
+    t.seek(300)
+    let founders = t.world.config.prey + t.world.config.predators
+    let newest = t.world.organisms[t.world.organisms.len() - 1]
+    assert newest.id > founders
+    let .Some(d) = t.dossier(newest.id) else { assert false
+        return }
+    assert d.lineage >= 1 && d.lineage <= founders
+    assert t.world.organisms[d.at].id == newest.id
+}
+
+test "dead and unknown organisms have no dossier" {
+    let t = Timeline.new(Config { seed: 1 })
+    t.seek(100)
+    assert t.dossier(999999).is_none()
+    for e in t.log {
+        if e.what is .Died { id, .. } {
+            assert t.dossier(id).is_none()
+            assert !t.fate(id).is_empty()
+        }
+    }
+}
+
+test "activity follows what a creature can see" {
+    let w = World.new(Config { seed: 1, prey: 1, predators: 1 })
+    w.organisms[0].x = 3
+    w.organisms[0].y = 0
+    w.organisms[1].x = 3
+    w.organisms[1].y = 1
+    w.grass[3] = 0
+    assert w.activity(0) == .Fleeing
+    assert w.activity(1) == .Hunting
+    w.grass[3] = 20
+    assert w.activity(1) == .Searching
+}
+
+test "readout formats are fixed width" {
+    assert padded(90, 4) == "0090"
+    assert padded(12345, 4) == "12345"
+    assert hex(0x4CCD0DAD, 8) == "4CCD0DAD"
+    assert unit_code(7).len() == 4
+}

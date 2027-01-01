@@ -1,0 +1,65 @@
+namespace evoworld
+
+// Rewinding restores the nearest checkpoint and simulates forward again.
+// That is only correct because a step depends on nothing outside the World.
+
+pub const CHECKPOINT_EVERY: u64 = 50
+pub const MAX_TICK: u64 = 100000
+
+@derive(Copy)
+pub struct Sample {
+    pub prey: u64,
+    pub predators: u64,
+    pub scavengers: u64,
+    /// Fingerprint of the whole world at that tick.
+    pub print: u64,
+}
+
+pub struct Timeline {
+    pub world: World,
+    /// `checkpoints[k]` is the world at tick `k * CHECKPOINT_EVERY`.
+    pub checkpoints: Vec<World>,
+    /// Every event up to the current tick, in order.
+    pub log: Vec<Event>,
+    /// `history[k]` is the population at tick `k`.
+    pub history: Vec<Sample>,
+}
+
+fn World.sample(w: World) -> Sample {
+    Sample { prey: w.count(.Prey), predators: w.count(.Predator), scavengers: w.count(.Scavenger), print: w.fingerprint() }
+}
+
+pub fn Sample.population(s: Sample, species: Species) -> u64 {
+    match species { .Prey => s.prey, .Predator => s.predators, .Scavenger => s.scavengers }
+}
+
+pub fn Timeline.new(config: Config) -> Timeline {
+    let world = World.new(config)
+    let checkpoints: Vec<World> = []
+    checkpoints.push(world.clone())
+    let history: Vec<Sample> = []
+    history.push(world.sample())
+    Timeline { world, checkpoints, log: [], history }
+}
+
+pub fn Timeline.advance(mut t: Timeline) {
+    t.world.step()
+    for e in t.world.events { t.log.push(e) }
+    t.history.push(t.world.sample())
+    let tick = t.world.tick
+    if tick % CHECKPOINT_EVERY == 0 && tick / CHECKPOINT_EVERY == t.checkpoints.len() {
+        t.checkpoints.push(t.world.clone())
+    }
+}
+
+pub fn Timeline.seek(mut t: Timeline, target: u64) {
+    let goal = std.num.min(target, MAX_TICK)
+    if goal < t.world.tick {
+        let k = std.num.min(goal / CHECKPOINT_EVERY, t.checkpoints.len() - 1)
+        t.world = t.checkpoints[k].clone()
+        let tick = t.world.tick
+        t.log.retain { e => e.tick <= tick }
+        t.history.truncate(tick + 1)
+    }
+    while t.world.tick < goal { t.advance() }
+}

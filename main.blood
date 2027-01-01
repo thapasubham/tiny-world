@@ -1,0 +1,16 @@
+namespace evoworld
+
+// Entry point. `evoworld [SEED]` opens the window.
+
+pub fn main() -> u8 needs { std.sys.Env } {
+    let args = std.os.args()
+    let seed: u64 = 1
+    if !args.is_empty() {
+        seed = std.num.parse_u64(args[0]) catch {
+            std.Malformed { .. } => 1,
+            std.Overflow { .. } => 1,
+        }
+    }
+    // 0 on a clean close, 2 if no window could be opened.
+    provide { ui.WindowHost } { open_window(seed) }
+}

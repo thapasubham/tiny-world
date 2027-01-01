@@ -1,0 +1,181 @@
+namespace evoworld
+
+fn press(mut s: Session, move msg: Msg) {
+    let cmds: ui.Cmds<Msg> = ui.Cmds.new()
+    s.update(msg, mut cmds)
+}
+
+test "step, jump and restart buttons move the timeline" {
+    let s = Session.new(1)
+    press(mut s, .Step)
+    press(mut s, .JumpForward)
+    assert s.timeline.world.tick == 51
+    press(mut s, .Back)
+    assert s.timeline.world.tick == 50
+    press(mut s, .JumpBack)
+    press(mut s, .Back)
+    assert s.timeline.world.tick == 0
+    press(mut s, .Step)
+    press(mut s, .Restart)
+    assert s.timeline.world.tick == 0
+}
+
+fn frames(mut s: Session, count: u64) {
+    for _ in 0..count { press(mut s, .Frame { run: s.run }) }
+}
+
+test "only the current play timer advances the world" {
+    let s = Session.new(1)
+    press(mut s, .TogglePlay)
+    let first = s.run
+    // 7 frames of 33 ms at 5 ticks a second is just over one tick.
+    frames(mut s, 7)
+    assert s.timeline.world.tick == 1
+    press(mut s, .TogglePlay)
+    frames(mut s, 20)
+    assert s.timeline.world.tick == 1
+    press(mut s, .TogglePlay)
+    for _ in 0..20 { press(mut s, .Frame { run: first }) }
+    assert s.timeline.world.tick == 1
+}
+
+test "playing at any speed matches a fresh run" {
+    let s = Session.new(4)
+    for _ in 0..5 { press(mut s, .Faster) }
+    press(mut s, .TogglePlay)
+    frames(mut s, 30)
+    assert s.timeline.world.tick > 100
+    let fresh = Timeline.new(Config { seed: 4, scavengers: SCAVENGER_FOUNDERS })
+    fresh.seek(s.timeline.world.tick)
+    assert s.timeline.world.fingerprint() == fresh.world.fingerprint()
+}
+
+test "speed stays within limits and seed buttons reload" {
+    let s = Session.new(1)
+    for _ in 0..10 { press(mut s, .Faster) }
+    assert s.speed == MAX_SPEED
+    for _ in 0..10 { press(mut s, .Slower) }
+    assert s.speed == 1
+    press(mut s, .Step)
+    press(mut s, .NextSeed)
+    assert s.timeline.world.config.seed == 2 && s.timeline.world.tick == 0
+}
+
+fn click(mut s: Session, x: f32, y: f32) {
+    press(mut s, .PointerDown { x, y })
+    press(mut s, .PointerUp { x, y })
+}
+
+/// The screen position of the first creature the HUD does not cover.
+fn visible(s: Session) -> (f32, f32) {
+    for o in s.timeline.world.organisms {
+        let at = s.position(o)
+        let x = s.camera.to_screen_x(at.0)
+        let y = s.camera.to_screen_y(at.1)
+        if x > 0.0 && !on_hud(x, y) { return (x, y) }
+    }
+    (0.0, 0.0)
+}
+
+test "clicking a creature selects it at any zoom" {
+    let s = Session.new(1)
+    press(mut s, .Zoom { x: 300.0, y: 250.0, closer: true })
+    press(mut s, .Zoom { x: 300.0, y: 250.0, closer: true })
+    let at = visible(s)
+    assert at.0 > 0.0
+    click(mut s, at.0, at.1)
+    assert s.selected != 0
+}
+
+test "dragging pans without selecting, and the view stays on the world" {
+    let s = Session.new(1)
+    for _ in 0..4 { press(mut s, .Zoom { x: 300.0, y: 250.0, closer: true }) }
+    let x = s.camera.x
+    let y = s.camera.y
+    press(mut s, .PointerDown { x: 400.0, y: 300.0 })
+    press(mut s, .PointerMove { x: 300.0, y: 250.0 })
+    press(mut s, .PointerUp { x: 300.0, y: 250.0 })
+    assert s.camera.x > x && s.camera.y > y && s.selected == 0
+    press(mut s, .PointerDown { x: 100.0, y: 200.0 })
+    press(mut s, .PointerMove { x: 9000.0, y: 9000.0 })
+    assert s.camera.x < 0.0 && s.camera.x > -1.0 && s.camera.y < 0.0
+    press(mut s, .Fit)
+    assert s.camera.zoom == 1.0
+}
+
+test "only the grid frame takes pointer presses" {
+    assert on_hud(600.0, 20.0) && on_hud(600.0, 580.0) && on_hud(1100.0, 300.0) && on_hud(8.0, 300.0)
+    assert !on_hud(20.0, 100.0) && !on_hud(970.0, 520.0)
+}
+
+test "effects appear while playing and then expire" {
+    let s = Session.new(1)
+    press(mut s, .TogglePlay)
+    frames(mut s, 7)
+    assert !s.flashes.is_empty()
+    press(mut s, .TogglePlay)
+    press(mut s, .Restart)
+    assert s.flashes.is_empty()
+}
+
+test "zooming keeps the point under the pointer in place" {
+    let c = Camera.fit()
+    let before = c.to_world_x(380.0)
+    c.zoom_at(380.0, 171.0, true)
+    let drift = c.to_world_x(380.0) - before
+    assert drift < 0.001 && drift > -0.001
+}
+
+test "drawn positions blend between ticks only while playing" {
+    let s = Session.new(1)
+    press(mut s, .TogglePlay)
+    frames(mut s, 10)
+    for o in s.timeline.world.organisms {
+        let at = s.position(o)
+        let dx = at.0 - (o.x.to_f32() + 0.5)
+        assert dx <= 2.0 && dx >= -2.0
+    }
+    press(mut s, .TogglePlay)
+    let o = s.timeline.world.organisms[0]
+    assert s.position(o).0 == o.x.to_f32() + 0.5
+}
+
+fn send(mut s: Session, move msg: Msg) {
+    let cmds: ui.Cmds<Msg> = ui.Cmds.new()
+    s.update(msg, mut cmds)
+}
+
+test "a typed seed keeps digits only and loads" {
+    let s = Session.new(1)
+    send(mut s, .SeedTyped { text: "4a2 " })
+    assert s.seed_text == "42"
+    send(mut s, .LoadSeed)
+    assert s.timeline.world.config.seed == 42 && s.rival.world.config.seed == 42
+    assert s.seed_text.is_empty() && s.timeline.world.tick == 0
+}
+
+test "an empty seed box loads nothing and long input is cut" {
+    let s = Session.new(7)
+    send(mut s, .Step)
+    send(mut s, .LoadSeed)
+    assert s.timeline.world.config.seed == 7 && s.timeline.world.tick == 1
+    send(mut s, .SeedTyped { text: "123456789012345" })
+    assert s.seed_text == "123456789"
+}
+
+test "the scavenger filter changes the picture only" {
+    let s = Session.new(1)
+    send(mut s, .Step)
+    let before = s.timeline.world.fingerprint()
+    send(mut s, .FilterScavengers)
+    assert !s.show_scavengers && s.timeline.world.fingerprint() == before
+}
+
+test "disabling scavengers restarts both worlds without them" {
+    let s = Session.new(1)
+    assert s.timeline.world.count(.Scavenger) == SCAVENGER_FOUNDERS
+    send(mut s, .Step)
+    send(mut s, .ToggleScavengers)
+    assert s.timeline.world.tick == 0
+    assert s.timeline.world.count(.Scavenger) == 0 && s.rival.world.count(.Scavenger) == 0
+}

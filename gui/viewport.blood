@@ -1,0 +1,247 @@
+namespace evoworld
+
+// The world drawn as vector shapes inside the grid frame: terrain, cover zones,
+// creatures, effects, then the masks and texture around the frame.
+
+priv fn grass_layer(s: Session, mut out: Vec<ui.engine.TriInst>) {
+    let w = s.timeline.world
+    let cam = s.camera
+    let scale = cam.scale()
+    let dry = w.drought_left > 0
+    let bare = ink(if dry { 0x17110C } else { 0x11150E })
+    let sparse = ink(if dry { 0x251C10 } else { 0x182110 })
+    let grass = ink(if dry { 0x35290F } else { 0x243411 })
+    let thick = ink(if dry { 0x4C3712 } else { 0x334A12 })
+    let leaf = tint(0x8AA63A, 0.7)
+    for y in 0..HEIGHT {
+        for x in 0..WIDTH {
+            let sx = cam.to_screen_x(x.to_f32())
+            let sy = cam.to_screen_y(y.to_f32())
+            if sx + scale < GRID_X || sy + scale < GRID_Y || sx > GRID_RIGHT || sy > GRID_BOTTOM { continue }
+            let g = w.grass[y * WIDTH + x]
+            let colour = if g >= 16 { thick } else if g >= 9 { grass } else if g >= 2 { sparse } else { bare }
+            quad(mut out, sx, sy, scale - 1.0, scale - 1.0, colour)
+            if thicket(x, y) { quad(mut out, sx + scale * 0.44, sy + scale * 0.44, scale * 0.12, scale * 0.12, leaf) }
+        }
+    }
+    // Brackets mark each thicket as a zone: prey inside cannot be seen.
+    let frame = tint(0x8AA63A, 0.55)
+    let y: u64 = 0
+    while y < HEIGHT {
+        let x: u64 = 0
+        while x < WIDTH {
+            if thicket(x, y) {
+                let wide = std.num.min(3, WIDTH - x).to_f32() * scale
+                let high = std.num.min(3, HEIGHT - y).to_f32() * scale
+                brackets(mut out, cam.to_screen_x(x.to_f32()) + 1.0, cam.to_screen_y(y.to_f32()) + 1.0, wide - 3.0, high - 3.0, scale * 0.4, 1.5, frame)
+            }
+            x += 3
+        }
+        y += 3
+    }
+}
+
+/// An outlined arrowhead pointing along `(dx, dy)`, or upward when still.
+priv fn arrow(mut out: Vec<ui.engine.TriInst>, cx: f32, cy: f32, r: f32, dx: f32, dy: f32, colour: ui.Color) {
+    let length = std.f32.sqrt(dx * dx + dy * dy)
+    let ux = if length > 0.01 { dx / length } else { 0.0 }
+    let uy = if length > 0.01 { dy / length } else { -1.0 }
+    let tip = (cx + ux * r, cy + uy * r)
+    let left = (cx - ux * r * 0.7 - uy * r * 0.75, cy - uy * r * 0.7 + ux * r * 0.75)
+    let right = (cx - ux * r * 0.7 + uy * r * 0.75, cy - uy * r * 0.7 - ux * r * 0.75)
+    // A dim body gives the threat more weight than the prey rings.
+    tri(mut out, tip, left, right, tint(INK_HOT, 0.45), 0)
+    line(mut out, tip, left, 2.0, colour)
+    line(mut out, left, right, 2.0, colour)
+    line(mut out, right, tip, 2.0, colour)
+}
+
+fn prey_glyph(mut out: Vec<ui.engine.TriInst>, x: f32, y: f32, scale: f32) {
+    let colour = ink(INK_CYAN)
+    ring(mut out, x, y, scale * 0.22, 10, 1.6, colour)
+    ticks(mut out, x, y, scale * 0.28, scale * 0.37, 1.0, tint(INK_CYAN, 0.4))
+    quad(mut out, x - 1.2, y - 1.2, 2.4, 2.4, colour)
+}
+
+fn hunter_glyph(mut out: Vec<ui.engine.TriInst>, x: f32, y: f32, scale: f32, dx: f32, dy: f32) {
+    arrow(mut out, x, y, scale * 0.52, dx, dy, ink(INK_HOT))
+    ticks(mut out, x, y, scale * 0.54, scale * 0.70, 1.2, tint(INK_HOT, 0.75))
+    quad(mut out, x - 1.5, y - 1.5, 3.0, 3.0, ink(INK_HOT))
+}
+
+fn scavenger_glyph(mut out: Vec<ui.engine.TriInst>, x: f32, y: f32, scale: f32) {
+    let r = scale * 0.34
+    let colour = ink(INK_AMBER)
+    line(mut out, (x, y - r), (x + r, y), 2.0, colour)
+    line(mut out, (x + r, y), (x, y + r), 2.0, colour)
+    line(mut out, (x, y + r), (x - r, y), 2.0, colour)
+    line(mut out, (x - r, y), (x, y - r), 2.0, colour)
+    quad(mut out, x - 1.5, y - 1.5, 3.0, 3.0, colour)
+}
+
+/// A speck wherever there is enough carrion to matter.
+priv fn carrion_layer(s: Session, mut out: Vec<ui.engine.TriInst>) {
+    if !s.show_scavengers { return }
+    let w = s.timeline.world
+    let cam = s.camera
+    let scale = cam.scale()
+    for y in 0..HEIGHT {
+        for x in 0..WIDTH {
+            if w.carrion[y * WIDTH + x] < 7 { continue }
+            let sx = cam.to_screen_x(x.to_f32() + 0.75)
+            let sy = cam.to_screen_y(y.to_f32() + 0.75)
+            quad(mut out, sx, sy, scale * 0.14, scale * 0.14, tint(INK_AMBER, 0.75))
+        }
+    }
+}
+
+/// Drawn under the creatures, so their own shapes stay crisp.
+priv fn bloom_layer(s: Session, mut out: Vec<ui.engine.TriInst>) {
+    if !s.bloom { return }
+    let cam = s.camera
+    let scale = cam.scale()
+    for o in s.timeline.world.organisms {
+        if o.species == .Scavenger && !s.show_scavengers { continue }
+        let at = s.position(o)
+        let sx = cam.to_screen_x(at.0)
+        let sy = cam.to_screen_y(at.1)
+        if sx < GRID_X - scale || sy < GRID_Y - scale || sx > GRID_RIGHT + scale || sy > GRID_BOTTOM + scale { continue }
+        match o.species {
+            .Prey => glow(mut out, sx, sy, scale * 0.62, INK_CYAN, 0.16),
+            .Predator => glow(mut out, sx, sy, scale * 0.95, INK_HOT, 0.28),
+            .Scavenger => glow(mut out, sx, sy, scale * 0.70, INK_AMBER, 0.20),
+        }
+    }
+    for f in s.flashes {
+        let fade = 1.0 - f.age.to_f32() / FLASH_FRAMES.to_f32()
+        let rgb = if f.kind == .Kill { INK_HOT } else { INK_LIME }
+        let size: f32 = if f.kind == .Kill { 1.9 } else { 1.1 }
+        glow(mut out, cam.to_screen_x(f.x), cam.to_screen_y(f.y), scale * size, rgb, 0.55 * fade)
+    }
+    for o in s.timeline.world.organisms {
+        if o.id != s.selected { continue }
+        let at = s.position(o)
+        glow(mut out, cam.to_screen_x(at.0), cam.to_screen_y(at.1), scale * 1.4, INK_WHITE, 0.22)
+    }
+}
+
+priv fn creature_layer(s: Session, mut out: Vec<ui.engine.TriInst>) {
+    let cam = s.camera
+    let scale = cam.scale()
+    // Predators are drawn last so they stay visible.
+    for species in [Species.Prey, Species.Scavenger, Species.Predator] {
+        if species == .Scavenger && !s.show_scavengers { continue }
+        for o in s.timeline.world.organisms {
+            if o.species != species { continue }
+            let at = s.position(o)
+            let sx = cam.to_screen_x(at.0)
+            let sy = cam.to_screen_y(at.1)
+            if sx < GRID_X - scale || sy < GRID_Y - scale || sx > GRID_RIGHT + scale || sy > GRID_BOTTOM + scale { continue }
+            if species == .Prey {
+                prey_glyph(mut out, sx, sy, scale)
+            } else if species == .Scavenger {
+                scavenger_glyph(mut out, sx, sy, scale)
+            } else {
+                // The heading is the direction of the latest move.
+                hunter_glyph(mut out, sx, sy, scale, at.0 - (o.x.to_f32() + 0.5), at.1 - (o.y.to_f32() + 0.5))
+            }
+        }
+    }
+}
+
+/// The reticle and sense circle of the selected creature, above all others.
+priv fn target_layer(s: Session, mut out: Vec<ui.engine.TriInst>) {
+    let cam = s.camera
+    let scale = cam.scale()
+    for o in s.timeline.world.organisms {
+        if o.id != s.selected { continue }
+        let at = s.position(o)
+        let sx = cam.to_screen_x(at.0)
+        let sy = cam.to_screen_y(at.1)
+        ring(mut out, sx, sy, (o.genes.sense.to_f32() + 0.5) * scale, 48, 1.0, tint(INK_WHITE, 0.35))
+        // The reticle breathes while the world is playing.
+        let beat = (s.clock % 20).to_f32() / 20.0
+        let half = scale * (0.70 + 0.12 * beat)
+        brackets(mut out, sx - half, sy - half, half * 2.0, half * 2.0, half * 0.55, 2.0, ink(INK_WHITE))
+        ticks(mut out, sx, sy, half, half + scale * 0.35, 1.5, ink(INK_WHITE))
+    }
+}
+
+priv fn effect_layer(s: Session, mut out: Vec<ui.engine.TriInst>) {
+    let cam = s.camera
+    let scale = cam.scale()
+    for f in s.flashes {
+        let sx = cam.to_screen_x(f.x)
+        let sy = cam.to_screen_y(f.y)
+        let t = f.age.to_f32() / FLASH_FRAMES.to_f32()
+        let fade = 1.0 - t
+        if f.kind == .Kill {
+            // A burst: diagonal shards flying outward.
+            let near = scale * (0.3 + 0.7 * t)
+            let far = near + scale * 0.5 * fade
+            let colour = tint(INK_HOT, fade)
+            line(mut out, (sx - far, sy - far), (sx - near, sy - near), 3.0, colour)
+            line(mut out, (sx + near, sy + near), (sx + far, sy + far), 3.0, colour)
+            line(mut out, (sx - far, sy + far), (sx - near, sy + near), 3.0, colour)
+            line(mut out, (sx + near, sy - near), (sx + far, sy - far), 3.0, colour)
+        } else {
+            // A small plus that drifts up and fades.
+            let up = sy - scale * (0.4 + 0.6 * t)
+            let arm = scale * 0.16
+            let colour = tint(INK_LIME, fade)
+            line(mut out, (sx - arm, up), (sx + arm, up), 2.0, colour)
+            line(mut out, (sx, up - arm), (sx, up + arm), 2.0, colour)
+        }
+    }
+}
+
+/// Hides anything zoomed past the grid frame, then lays the backdrop texture.
+priv fn surround_layer(mut out: Vec<ui.engine.TriInst>) {
+    let back = ink(INK_BLACK)
+    quad(mut out, 0.0, 0.0, VIEW_W, GRID_Y, back)
+    quad(mut out, 0.0, GRID_BOTTOM, VIEW_W, VIEW_H - GRID_BOTTOM, back)
+    quad(mut out, 0.0, GRID_Y, GRID_X, GRID_BOTTOM - GRID_Y, back)
+    quad(mut out, GRID_RIGHT, GRID_Y, VIEW_W - GRID_RIGHT, GRID_BOTTOM - GRID_Y, back)
+    // Faint scanlines everywhere outside the map.
+    let scan = tint(INK_WHITE, 0.012)
+    let y: f32 = 1.0
+    while y < VIEW_H {
+        if y < GRID_Y || y >= GRID_BOTTOM {
+            quad(mut out, 0.0, y, VIEW_W, 1.0, scan)
+        } else {
+            quad(mut out, 0.0, y, GRID_X, 1.0, scan)
+            quad(mut out, GRID_RIGHT, y, VIEW_W - GRID_RIGHT, 1.0, scan)
+        }
+        y += 4.0
+    }
+}
+
+/// An alarm frame around the window during a drought.
+priv fn alarm_layer(s: Session, mut out: Vec<ui.engine.TriInst>) {
+    if s.timeline.world.drought_left == 0 { return }
+    let glow = tint(INK_HOT, 0.85)
+    stripes(mut out, 0.0, 0.0, VIEW_W, 8.0, glow)
+    stripes(mut out, 0.0, VIEW_H - 8.0, VIEW_W, 8.0, glow)
+    quad(mut out, 0.0, 8.0, 4.0, VIEW_H - 16.0, glow)
+    quad(mut out, VIEW_W - 4.0, 8.0, 4.0, VIEW_H - 16.0, glow)
+}
+
+pub fn draw_viewport(s: Session, mut v: ui.View<Msg>) {
+    let out: Vec<ui.engine.TriInst> = []
+    if s.comparing {
+        compare_shapes(s, mut out)
+    } else {
+        grass_layer(s, mut out)
+        carrion_layer(s, mut out)
+        bloom_layer(s, mut out)
+        creature_layer(s, mut out)
+        effect_layer(s, mut out)
+        target_layer(s, mut out)
+    }
+    surround_layer(mut out)
+    alarm_layer(s, mut out)
+    let frame = v.style(ui.Style { bg: .Some(ink(INK_BLACK)), clip_children: true })
+    v.col("viewport", ui.Box.fixed(VIEW_W, VIEW_H).with_style(frame)) { mut v =>
+        v.tris(out.view_of())
+    }
+}

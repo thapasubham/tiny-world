@@ -1,0 +1,90 @@
+namespace evoworld
+
+// Shared data. The World owns all simulation state.
+
+pub const WIDTH: u64 = 40
+pub const HEIGHT: u64 = 18
+pub const MAX_ORGANISMS: u64 = 700
+pub const MAX_AGE: u64 = 300
+
+@derive(Copy, Eq, Show)
+pub enum Species { Prey, Predator, Scavenger }
+
+@derive(Copy, Eq)
+pub struct Genes {
+    pub sense: u64,
+    pub bite: u64,
+    pub split_at: u64,
+}
+
+@derive(Eq)
+pub struct Organism {
+    pub id: u64,
+    pub parent: u64,
+    pub species: Species,
+    pub x: u64,
+    pub y: u64,
+    pub energy: u64,
+    pub age: u64,
+    pub born_at: u64,
+    pub genes: Genes,
+    pub alive: bool,
+    /// Ticks a predator still needs before it can hunt again.
+    pub resting: u64,
+}
+
+@derive(Copy, Eq)
+pub enum Cause { Starved, OldAge, Eaten { by: u64 } }
+
+@derive(Copy, Eq)
+pub enum What {
+    Born { id: u64, parent: u64, species: Species },
+    Died { id: u64, species: Species, cause: Cause },
+    DroughtStart { length: u64 },
+    DroughtEnd,
+    Extinct { species: Species },
+}
+
+@derive(Copy, Eq)
+pub struct Event {
+    pub tick: u64,
+    pub what: What,
+}
+
+@derive(Copy, Eq)
+pub struct Config {
+    pub seed: u64,
+    /// Chance, in percent, that each gene of a newborn changes.
+    pub mutation: u64 = 20,
+    pub prey: u64 = 90,
+    pub predators: u64 = 12,
+    /// With none, no carrion is left behind and a run is the two-species one.
+    pub scavengers: u64 = 0,
+}
+
+@derive(Copy)
+pub struct Tally {
+    pub founders: u64,
+    pub born: u64,
+    pub died: u64,
+}
+
+pub struct World {
+    pub config: Config,
+    pub rng: std.rand.Rng,
+    pub tick: u64,
+    pub grass: Vec<u64>,
+    pub organisms: Vec<Organism>,
+    pub next_id: u64,
+    pub drought_left: u64,
+    pub prey: Tally,
+    pub predators: Tally,
+    pub scavengers: Tally,
+    /// Energy left in each cell by the dead, for scavengers.
+    pub carrion: Vec<u64>,
+    /// Energy ledger: everything ever added, and everything burned or lost.
+    pub energy_in: u64,
+    pub energy_out: u64,
+    /// Events from the most recent step only.
+    pub events: Vec<Event>,
+}

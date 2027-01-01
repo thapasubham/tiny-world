@@ -1,0 +1,143 @@
+namespace evoworld
+
+fn same(a: World, b: World) -> bool {
+    a.tick == b.tick && a.rng == b.rng && a.fingerprint() == b.fingerprint()
+}
+
+fn run(config: Config, ticks: u64) -> World {
+    let w = World.new(config)
+    for _ in 0..ticks { w.step() }
+    w
+}
+
+test "same seed gives the same world at every tick" (seed: u64) {
+    let a = World.new(Config { seed })
+    let b = World.new(Config { seed })
+    for _ in 0..300 {
+        a.step()
+        b.step()
+        assert same(a, b)
+        assert a.events.len() == b.events.len()
+        for i in 0..a.events.len() { assert a.events[i] == b.events[i] }
+    }
+}
+
+test "different seeds give different worlds" {
+    let a = run(Config { seed: 1 }, 50)
+    let b = run(Config { seed: 2 }, 50)
+    assert !same(a, b)
+}
+
+test "a cloned world continues exactly like the original" {
+    let a = run(Config { seed: 9 }, 120)
+    let b = a.clone()
+    for _ in 0..200 {
+        a.step()
+        b.step()
+    }
+    assert same(a, b)
+}
+
+test "invariants hold on every tick for random configs" {
+    verify.property(seed: 11, trials: 60) { mut t =>
+        let config = Config {
+            seed: t.draw<u64>(),
+            mutation: t.pick(101),
+            prey: t.pick(150),
+            predators: t.pick(40),
+            scavengers: t.pick(40),
+        }
+        let w = World.new(config)
+        let ok = w.violations().is_empty()
+        for _ in 0..200 {
+            w.step()
+            if !w.violations().is_empty() { ok = false }
+        }
+        ok
+    }
+}
+
+test "the invariant check catches a corrupted world" {
+    let leaked = run(Config { seed: 3 }, 10)
+    leaked.energy_in += 1
+    assert !leaked.violations().is_empty()
+    let miscounted = run(Config { seed: 3 }, 10)
+    miscounted.prey.born += 1
+    assert !miscounted.violations().is_empty()
+}
+
+test "predators cannot see hidden prey" {
+    let w = World.new(Config { seed: 1, prey: 1, predators: 1 })
+    w.organisms[0].x = 0
+    w.organisms[0].y = 0
+    assert thicket(0, 0) && w.hidden(0, 0)
+    assert !thicket(3, 0)
+    w.grass[3] = 0
+    assert !w.hidden(3, 0)
+    w.grass[3] = 20
+    assert w.hidden(3, 0)
+}
+
+test "without scavengers no carrion is ever left" {
+    let w = run(Config { seed: 4 }, 600)
+    for c in w.carrion { assert c == 0 }
+}
+
+test "carrion is shed within its cap and nothing is lost" {
+    let from: u64 = 100
+    let cell: u64 = 50
+    let sink: u64 = 0
+    shed(mut from, mut cell, mut sink, 30)
+    assert from == 70 && cell == CARRION_CAP && sink == 20
+}
+
+test "a three-species run replays exactly" (seed: u64) {
+    let config = Config { seed, scavengers: 14 }
+    assert same(run(config, 300), run(config, 300))
+}
+
+test "detritus is part of a creature's usual cost, not extra" {
+    let with_them = World.new(Config { seed: 1, prey: 1, predators: 0, scavengers: 1 })
+    let without = World.new(Config { seed: 1, prey: 1, predators: 0 })
+    // The prey is id 1, so tick 7 is one on which it drops a unit.
+    with_them.tick = 6
+    without.tick = 6
+    with_them.step()
+    without.step()
+    assert with_them.organisms[0].energy == without.organisms[0].energy
+    assert with_them.violations().is_empty()
+}
+
+@timeout(ms: 300000)
+test "all three species survive on most unseen seeds" {
+    let alive: u64 = 0
+    for seed in 101..121 {
+        let w = run(Config { seed, scavengers: 14 }, 3000)
+        assert w.violations().is_empty()
+        if w.count(.Prey) > 0 && w.count(.Predator) > 0 && w.count(.Scavenger) > 0 { alive += 1 }
+    }
+    let score = dbg(alive)
+    assert score >= 14
+}
+
+@timeout(ms: 300000)
+test "both species survive 3000 ticks on most unseen seeds" {
+    // Seeds 101-120 were not used for tuning.
+    let alive: u64 = 0
+    for seed in 101..121 {
+        let w = run(Config { seed }, 3000)
+        assert w.violations().is_empty()
+        if w.count(.Prey) > 0 && w.count(.Predator) > 0 { alive += 1 }
+    }
+    let score = dbg(alive)
+    assert score >= 14
+}
+
+test "reference run is pinned" {
+    std.test.assert_eq("seed 42 after 500 ticks", run(Config { seed: 42 }, 500).fingerprint(), 4832353526432133957u64)
+}
+
+test "three-species reference run is pinned" {
+    let w = run(Config { seed: 42, scavengers: 14 }, 500)
+    std.test.assert_eq("seed 42 with scavengers after 500 ticks", w.fingerprint(), 7035382279706819109u64)
+}

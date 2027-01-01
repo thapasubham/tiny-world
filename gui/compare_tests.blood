@@ -1,0 +1,61 @@
+namespace evoworld
+
+fn do(mut s: Session, move msg: Msg) {
+    let cmds: ui.Cmds<Msg> = ui.Cmds.new()
+    s.update(msg, mut cmds)
+}
+
+test "identical settings never diverge" {
+    let a = Timeline.new(Config { seed: 3 })
+    let b = Timeline.new(Config { seed: 3 })
+    a.seek(200)
+    b.seek(200)
+    assert divergence(a, b).is_none()
+}
+
+test "a different mutation rate diverges after the shared start" {
+    let s = Session.new(1)
+    do(mut s, .ToggleCompare)
+    assert divergence(s.timeline, s.rival).is_none()
+    do(mut s, .JumpForward)
+    let .Some(tick) = divergence(s.timeline, s.rival) else { assert false
+        return }
+    assert tick > 0 && tick <= 50
+}
+
+test "both worlds stay at the same tick through every control" {
+    let s = Session.new(2)
+    do(mut s, .JumpForward)
+    do(mut s, .ToggleCompare)
+    assert s.rival.world.tick == 50
+    for msg in [Msg.Step, Msg.Back, Msg.JumpForward, Msg.JumpBack, Msg.Restart, Msg.JumpForward, Msg.NextSeed, Msg.Step] {
+        do(mut s, msg.clone())
+        assert s.rival.world.tick == s.timeline.world.tick
+    }
+    do(mut s, .Faster)
+    do(mut s, .TogglePlay)
+    for _ in 0..20 { do(mut s, .Frame { run: s.run }) }
+    assert s.timeline.world.tick > 1 && s.rival.world.tick == s.timeline.world.tick
+}
+
+test "world B's settings change only world B" {
+    let s = Session.new(5)
+    do(mut s, .ToggleCompare)
+    do(mut s, .JumpForward)
+    let a = s.timeline.world.fingerprint()
+    do(mut s, .RivalNextSeed)
+    assert s.rival.world.config.seed == 6 && s.rival.world.tick == 50
+    for _ in 0..12 { do(mut s, .MoreMutation) }
+    assert s.rival.world.config.mutation == 100
+    for _ in 0..12 { do(mut s, .LessMutation) }
+    assert s.rival.world.config.mutation == 0
+    assert s.timeline.world.fingerprint() == a
+}
+
+test "the map ignores the pointer while comparing" {
+    let s = Session.new(1)
+    do(mut s, .ToggleCompare)
+    do(mut s, .Zoom { x: 300.0, y: 250.0, closer: true })
+    do(mut s, .PointerDown { x: 300.0, y: 250.0 })
+    assert s.camera.zoom == 1.0 && s.press.is_none()
+}

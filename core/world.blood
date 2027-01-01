@@ -1,0 +1,132 @@
+namespace evoworld
+
+// World setup, weather, and the per-tick loop.
+
+priv const PREY_START_ENERGY: u64 = 60
+priv const PREDATOR_START_ENERGY: u64 = 120
+priv const PREY_START_GENES: Genes = Genes { sense: 2, bite: 10, split_at: 55 }
+priv const PREDATOR_START_GENES: Genes = Genes { sense: 2, bite: 0, split_at: 180 }
+priv const SCAVENGER_START_ENERGY: u64 = 60
+priv const SCAVENGER_START_GENES: Genes = Genes { sense: 6, bite: 12, split_at: 90 }
+/// Every this many ticks, each patch of carrion loses one unit.
+priv const ROT_EVERY: u64 = 64
+
+pub fn World.new(config: Config) -> World {
+    let w = World {
+        config,
+        rng: std.rand.seeded(config.seed),
+        tick: 0,
+        grass: Vec.filled(WIDTH * HEIGHT, 0),
+        organisms: [],
+        next_id: 1,
+        drought_left: 0,
+        prey: Tally { founders: config.prey, born: 0, died: 0 },
+        predators: Tally { founders: config.predators, born: 0, died: 0 },
+        scavengers: Tally { founders: config.scavengers, born: 0, died: 0 },
+        carrion: Vec.filled(WIDTH * HEIGHT, 0),
+        energy_in: 0,
+        energy_out: 0,
+        events: [],
+    }
+    for i in 0..WIDTH * HEIGHT {
+        let n = w.rng.below(GRASS_CAP + 1)
+        w.grass[i] = n
+        w.energy_in += n
+    }
+    for _ in 0..config.prey {
+        w.found(.Prey, PREY_START_ENERGY, PREY_START_GENES)
+    }
+    for _ in 0..config.predators {
+        w.found(.Predator, PREDATOR_START_ENERGY, PREDATOR_START_GENES)
+    }
+    for _ in 0..config.scavengers {
+        w.found(.Scavenger, SCAVENGER_START_ENERGY, SCAVENGER_START_GENES)
+    }
+    w
+}
+
+fn World.found(mut w: World, species: Species, energy: u64, genes: Genes) {
+    let x = w.rng.below(WIDTH)
+    let y = w.rng.below(HEIGHT)
+    w.organisms.push(Organism {
+        id: w.next_id, parent: 0, species, x, y, energy,
+        age: 0, born_at: 0, genes, alive: true, resting: 0,
+    })
+    w.next_id += 1
+    w.energy_in += energy
+}
+
+pub fn World.season(w: World) -> u64 { (w.tick / 100) % 4 }
+
+pub fn season_name(s: u64) -> str {
+    if s == 0 { "SPRING" } else if s == 1 { "SUMMER" } else if s == 2 { "AUTUMN" } else { "WINTER" }
+}
+
+fn World.weather(mut w: World) {
+    if w.drought_left > 0 {
+        w.drought_left -= 1
+        if w.drought_left == 0 { w.events.push(Event { tick: w.tick, what: .DroughtEnd }) }
+    } else if w.rng.below(250) == 0 {
+        let length = 30 + w.rng.below(50)
+        w.drought_left = length
+        w.events.push(Event { tick: w.tick, what: .DroughtStart { length } })
+    }
+}
+
+fn World.regrow(mut w: World) {
+    let season = w.season()
+    let patches: u64 = if season == 0 { 110 } else if season == 1 { 90 } else if season == 2 { 70 } else { 45 }
+    let n = if w.drought_left > 0 { patches / 3 } else { patches }
+    for _ in 0..n {
+        let i = w.rng.below(WIDTH * HEIGHT)
+        let add = std.num.min(4, GRASS_CAP - w.grass[i])
+        w.grass[i] += add
+        w.energy_in += add
+    }
+}
+
+fn World.rot(mut w: World) {
+    if w.tick % ROT_EVERY != 0 { return }
+    let sink = w.energy_out
+    for i in 0..WIDTH * HEIGHT {
+        let left = w.carrion[i]
+        burn(mut left, mut sink, 1)
+        w.carrion[i] = left
+    }
+    w.energy_out = sink
+}
+
+/// Advances the world by one tick. All randomness comes from `w.rng`.
+pub fn World.step(mut w: World) {
+    w.events.clear()
+    w.tick += 1
+    w.weather()
+    w.regrow()
+    w.rot()
+    let scavengers_before = w.count(.Scavenger)
+    let prey_before = w.count(.Prey)
+    let predators_before = w.count(.Predator)
+    // Newborns are appended past `n`, so they first act next tick.
+    let n = w.organisms.len()
+    for i in 0..n {
+        if w.organisms[i].alive { w.live(i) }
+    }
+    w.organisms.retain { o => o.alive }
+    if prey_before > 0 && w.count(.Prey) == 0 {
+        w.events.push(Event { tick: w.tick, what: .Extinct { species: .Prey } })
+    }
+    if predators_before > 0 && w.count(.Predator) == 0 {
+        w.events.push(Event { tick: w.tick, what: .Extinct { species: .Predator } })
+    }
+    if scavengers_before > 0 && w.count(.Scavenger) == 0 {
+        w.events.push(Event { tick: w.tick, what: .Extinct { species: .Scavenger } })
+    }
+}
+
+pub fn World.count(w: World, species: Species) -> u64 {
+    let n: u64 = 0
+    for o in w.organisms {
+        if o.alive && o.species == species { n += 1 }
+    }
+    n
+}

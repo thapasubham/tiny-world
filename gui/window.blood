@@ -1,0 +1,33 @@
+namespace evoworld
+
+// The desktop window: the map fills it and the HUD floats on top.
+
+/// Turns pointer events into messages. Presses on the HUD never reach the map.
+priv fn pointer(e: ui.InputEvent, held: bool) -> ui.Reply<Msg> {
+    match e.kind {
+        .Down { button, .. } => if button == .Left && !on_hud(e.x, e.y) { .Send(.PointerDown { x: e.x, y: e.y }) } else { .Pass },
+        .Move => if held { .Send(.PointerMove { x: e.x, y: e.y }) } else { .Pass },
+        .Up { .. } => if held { .Send(.PointerUp { x: e.x, y: e.y }) } else { .Pass },
+        .Cancel => .Send(.PointerCancel),
+        .Wheel { dy, .. } => .Send(.Zoom { x: e.x, y: e.y, closer: dy < 0.0 }),
+        _ => .Pass,
+    }
+}
+
+priv fn draw(s: Session, mut v: ui.View<Msg>) {
+    v.key(.Space, ui.Mods {}, Msg.TogglePlay)
+    v.key(.Right, ui.Mods {}, Msg.Step)
+    v.key(.Left, ui.Mods {}, Msg.Back)
+    v.key(.Enter, ui.Mods {}, Msg.LoadSeed)
+    v.stack("screen", ui.Box.fixed(VIEW_W, VIEW_H)) { mut v =>
+        draw_viewport(s, mut v)
+        draw_panels(s, mut v)
+    }
+    let held = s.press.is_some()
+    v.on_input { move e => pointer(e, held) }
+}
+
+/// Opens the window and blocks until it is closed.
+pub fn open_window(seed: u64) -> u8 needs { ui.WindowHost } {
+    ui.app.run("evoworld", VIEW_W, VIEW_H, Session.new(seed), draw) { s, move msg, mut cmds => s.update(msg, mut cmds) }
+}

@@ -1,0 +1,386 @@
+namespace evoworld
+
+// The HUD. The left column lines up with the grid frame; the right column runs
+// from the grid's top edge to the bottom of the event feed.
+
+priv const SIDE_X: f32 = 992.0
+priv const SIDE_W: f32 = 276.0
+priv const GRID_W: f32 = 960.0
+priv const SPARK_POINTS: u64 = 60
+priv const LED_COUNT: u64 = 12
+
+priv fn lettering(mut v: ui.View<Msg>, rgb: u32, size: f32, face: u8) -> ui.StyleId {
+    v.style(ui.Style.plain().with_color(ink(rgb)).with_font(ui.Font.sized(size, face)))
+}
+
+/// A corner-bracketed panel at `(x, y)`; the backdrop shows through it.
+priv fn card(mut v: ui.View<Msg>, key: str, x: f32, y: f32, w: f32, h: f32, accent: u32, body: |mut ui.View<Msg>| -> ()) {
+    let marks: Vec<ui.engine.TriInst> = []
+    brackets(mut marks, 0.0, 0.0, w, h, 12.0, 2.0, ink(accent))
+    let clear = v.style(ui.Style { overlay: true, blocks_input: false })
+    let place = ui.Box.fixed(VIEW_W, VIEW_H).with_pad(ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0, specified: true })
+    v.col(key, place) { mut v =>
+        v.col("card", ui.Box.fixed(w, h).with_style(clear)) { mut v =>
+            v.tris(marks.view_of())
+            v.col("body", ui.Box.col(3.0).with_pad_xy(12.0, 7.0)) { mut v => body(mut v) }
+        }
+    }
+}
+
+/// A fixed-size patch of vector art inside a layout.
+priv fn art(mut v: ui.View<Msg>, key: str, w: f32, h: f32, shapes: Vec<ui.engine.TriInst>) {
+    v.col(key, ui.Box.fixed(w, h)) { mut v => v.tris(shapes.view_of()) }
+}
+
+/// Segments lit in proportion to `percent`.
+priv fn leds(mut out: Vec<ui.engine.TriInst>, x: f32, y: f32, percent: u64, rgb: u32) {
+    let lit = (percent * LED_COUNT + 50) / 100
+    for i in 0..LED_COUNT {
+        let colour = if i < lit { ink(rgb) } else { tint(rgb, 0.16) }
+        quad(mut out, x + i.to_f32() * 11.0, y, 8.0, 14.0, colour)
+    }
+}
+
+priv fn species_rgb(species: Species) -> u32 {
+    match species { .Prey => INK_CYAN, .Predator => INK_HOT, .Scavenger => INK_AMBER }
+}
+
+priv fn sparkline(mut out: Vec<ui.engine.TriInst>, t: Timeline, species: Species, x: f32, w: f32, h: f32, rgb: u32) {
+    let from = std.num.max(t.history.len(), SPARK_POINTS) - SPARK_POINTS
+    let top: u64 = 1
+    for i in from..t.history.len() {
+        top = std.num.max(top, t.history[i].population(species))
+    }
+    quad(mut out, x, h - 1.0, w, 1.0, tint(rgb, 0.3))
+    let last = (x, h - 1.0)
+    for i in from..t.history.len() {
+        let n = t.history[i].population(species)
+        let px = x + (i - from).to_f32() * w / (SPARK_POINTS - 1).to_f32()
+        let py = h - 2.0 - (n * 1000 / top).to_f32() * (h - 3.0) / 1000.0
+        if i > from { line(mut out, last, (px, py), 1.5, ink(rgb)) }
+        last = (px, py)
+    }
+}
+
+priv fn average_energy(w: World, species: Species) -> u64 {
+    let n: u64 = 0
+    let total: u64 = 0
+    for o in w.organisms {
+        if o.species == species {
+            n += 1
+            total += o.energy
+        }
+    }
+    if n == 0 { 0 } else { total * 100 / (n * ENERGY_CAP) }
+}
+
+/// A small outlined button for a card's title line.
+priv fn chip(mut v: ui.View<Msg>, key: str, label: str, move msg: Msg) {
+    let style = v.style(ui.Style.plain()
+        .with_bg(ink(INK_BLACK))
+        .with_border(1.0, ink(INK_AMBER))
+        .with_hover_bg(ink(0x33280A))
+        .with_pressed_bg(ink(0x5A4608))
+        .with_color(ink(INK_AMBER))
+        .with_corners(.Sharp)
+        .with_pad_xy(6.0, 0.0)
+        .with_font(ui.Font.sized(10.0, ui.FACE_TABULAR_MONO)))
+    v.button_styled(key, label, style, msg)
+}
+
+priv fn species_card(s: Session, mut v: ui.View<Msg>, species: Species, y: f32) {
+    let w = s.timeline.world
+    let rgb = species_rgb(species)
+    let title = match species { .Prey => "PREY // GRAZERS", .Predator => "HUNTERS // APEX", .Scavenger => "SCAVENGERS" }
+    let key = match species { .Prey => "prey card", .Predator => "hunter card", .Scavenger => "scavenger card" }
+    card(mut v, key, SIDE_X, y, SIDE_W, 98.0, rgb) { mut v =>
+        let head = lettering(mut v, rgb, 11.0, ui.FACE_BOLD)
+        let big = lettering(mut v, INK_WHITE, 22.0, ui.FACE_TABULAR_MONO)
+        let mono = lettering(mut v, INK_GREY, 11.0, ui.FACE_TABULAR_MONO)
+        let energy = average_energy(w, species)
+        v.row("heading", ui.Box.row(6.0).with_align(.Center)) { mut v =>
+            v.text("title", title, head)
+            if species == .Scavenger {
+                chip(mut v, "filter", if s.show_scavengers { "HIDE" } else { "SHOW" }, .FilterScavengers)
+                chip(mut v, "enable", if s.scavengers { "DISABLE" } else { "ENABLE" }, .ToggleScavengers)
+            }
+        }
+        v.row("numbers", ui.Box.row(16.0).with_align(.Center)) { mut v =>
+            v.text("count", padded(w.count(species), 4), big)
+            let trend: Vec<ui.engine.TriInst> = []
+            sparkline(mut trend, s.timeline, species, 0.0, 150.0, 22.0, rgb)
+            art(mut v, "trend", 150.0, 22.0, trend)
+        }
+        v.row("energy", ui.Box.row(10.0).with_align(.Center)) { mut v =>
+            let bar: Vec<ui.engine.TriInst> = []
+            leds(mut bar, 0.0, 1.0, energy, rgb)
+            art(mut v, "bar", 134.0, 16.0, bar)
+            v.text("percent", "NRG ${padded(energy, 3)}%", mono)
+        }
+        let genes = if species == .Scavenger && !s.scavengers { "NOT IN THIS RUN" } else { w.gene_summary(species) }
+        v.text("genes", genes, mono)
+    }
+}
+
+priv fn activity_name(a: Activity) -> str {
+    match a {
+        .Foraging => "FORAGING",
+        .Fleeing => "FLEEING",
+        .Hunting => "HUNTING",
+        .Searching => "SEARCHING",
+        .Sated => "SATED",
+        .Digesting => "DIGESTING",
+        .Scavenging => "SCAVENGING",
+    }
+}
+
+/// A wireframe portrait of the locked creature.
+priv fn portrait(species: Species) -> Vec<ui.engine.TriInst> {
+    let out: Vec<ui.engine.TriInst> = []
+    let rgb = species_rgb(species)
+    brackets(mut out, 0.0, 0.0, 60.0, 60.0, 10.0, 1.5, tint(INK_WHITE, 0.6))
+    ring(mut out, 30.0, 30.0, 23.0, 32, 1.0, tint(rgb, 0.35))
+    if species == .Prey {
+        ring(mut out, 30.0, 30.0, 13.0, 8, 1.5, ink(rgb))
+        ticks(mut out, 30.0, 30.0, 5.0, 19.0, 1.0, ink(rgb))
+    } else if species == .Scavenger {
+        scavenger_glyph(mut out, 30.0, 30.0, 46.0)
+    } else {
+        line(mut out, (30.0, 12.0), (46.0, 42.0), 1.5, ink(rgb))
+        line(mut out, (46.0, 42.0), (14.0, 42.0), 1.5, ink(rgb))
+        line(mut out, (14.0, 42.0), (30.0, 12.0), 1.5, ink(rgb))
+        line(mut out, (30.0, 12.0), (30.0, 42.0), 1.0, tint(rgb, 0.6))
+        line(mut out, (22.0, 27.0), (38.0, 27.0), 1.0, tint(rgb, 0.6))
+    }
+    out
+}
+
+priv fn legend_row(mut v: ui.View<Msg>, key: str, shapes: Vec<ui.engine.TriInst>, text: str) {
+    v.row(key, ui.Box.row(10.0).with_align(.Center)) { mut v =>
+        art(mut v, "icon", 26.0, 26.0, shapes)
+        let grey = lettering(mut v, INK_GREY, 11.0, ui.FACE_TABULAR_MONO)
+        v.text("text", text, grey)
+    }
+}
+
+priv fn legend(mut v: ui.View<Msg>, key: str, species: Species, text: str) {
+    let shapes: Vec<ui.engine.TriInst> = []
+    if species == .Prey {
+        prey_glyph(mut shapes, 13.0, 13.0, 26.0)
+    } else if species == .Scavenger {
+        scavenger_glyph(mut shapes, 13.0, 13.0, 30.0)
+    } else {
+        hunter_glyph(mut shapes, 13.0, 13.0, 18.0, 0.0, 0.0)
+    }
+    legend_row(mut v, key, shapes, text)
+}
+
+priv fn legend_cover(mut v: ui.View<Msg>) {
+    let shapes: Vec<ui.engine.TriInst> = []
+    brackets(mut shapes, 2.0, 2.0, 22.0, 22.0, 7.0, 1.5, ink(0x8AA63A))
+    quad(mut shapes, 11.5, 11.5, 3.0, 3.0, ink(0x8AA63A))
+    legend_row(mut v, "cover", shapes, "COVER  prey unseen")
+}
+
+priv fn target_card(s: Session, mut v: ui.View<Msg>) {
+    card(mut v, "target", SIDE_X, 408.0, SIDE_W, 246.0, INK_WHITE) { mut v =>
+        let head = lettering(mut v, INK_WHITE, 11.0, ui.FACE_BOLD)
+        let mono = lettering(mut v, INK_LIME, 11.0, ui.FACE_TABULAR_MONO)
+        let grey = lettering(mut v, INK_GREY, 11.0, ui.FACE_TABULAR_MONO)
+        if s.selected == 0 {
+            v.text("title", "TARGET // NONE", head)
+            v.text("hint", "CLICK A CREATURE TO LOCK ON", grey)
+            v.text("key", "// MAP KEY", head)
+            legend(mut v, "prey", .Prey, "PREY   grazes, flees")
+            legend(mut v, "hunter", .Predator, "HUNTER chases prey")
+            legend(mut v, "scavenger", .Scavenger, "SCAVENGER eats carrion")
+            legend_cover(mut v)
+        } else if s.timeline.dossier(s.selected) is .Some(d) {
+            let world = s.timeline.world
+            let species = world.organisms[d.at].species
+            let id = world.organisms[d.at].id
+            let age = world.organisms[d.at].age
+            let genes = world.organisms[d.at].genes
+            let name = match species { .Prey => "PREY", .Predator => "HUNTER", .Scavenger => "SCAVENGER" }
+            let percent = world.organisms[d.at].energy * 100 / ENERGY_CAP
+            v.text("title", "TARGET // LOCKED", head)
+            v.row("id", ui.Box.row(12.0).with_align(.Center)) { mut v =>
+                art(mut v, "portrait", 60.0, 60.0, portrait(species))
+                v.col("names", ui.Box.col(3.0).with_w(.Hug)) { mut v =>
+                    v.text("unit", "UNIT 0x${unit_code(id)}", head)
+                    v.text("class", "$name #$id", grey)
+                    v.text("status", "STATUS ${activity_name(d.activity)}", mono)
+                }
+            }
+            v.text("energy", "ENERGY ${padded(percent, 3)}%", mono)
+            let bar: Vec<ui.engine.TriInst> = []
+            leds(mut bar, 0.0, 1.0, percent, INK_LIME)
+            art(mut v, "energy bar", 140.0, 17.0, bar)
+            v.text("age", "AGE ${padded(age, 4)}T  // CHILDREN ${d.children}", mono)
+            v.text("lineage", "LINEAGE 0x${unit_code(d.lineage)} (#${d.lineage})", mono)
+            v.text("genes", "SENSE ${genes.sense} // BREEDS AT ${genes.split_at}", grey)
+        } else {
+            v.text("title", "TARGET // SIGNAL LOST", head)
+            v.text("unit", "UNIT 0x${unit_code(s.selected)}", mono)
+            v.text("fate", s.timeline.fate(s.selected), grey)
+        }
+    }
+}
+
+priv fn header(s: Session, mut v: ui.View<Msg>) {
+    let w = s.timeline.world
+    card(mut v, "title", GRID_X, 14.0, 430.0, 66.0, INK_LIME) { mut v =>
+        let name = lettering(mut v, INK_LIME, 26.0, ui.FACE_BOLD)
+        let sub = lettering(mut v, INK_GREY, 11.0, ui.FACE_TABULAR_MONO)
+        v.row("across", ui.Box.row(0.0).with_w(.Fixed(406.0)).with_align(.Center).with_justify(.SpaceBetween)) { mut v =>
+            v.col("names", ui.Box.col(3.0).with_w(.Hug)) { mut v =>
+                v.text("name", "EVOWORLD", name)
+                v.text("sub", "ARTIFICIAL BIOSPHERE // SEED ${padded(w.config.seed, 4)}", sub)
+            }
+            v.row("seed entry", ui.Box.row(5.0).with_w(.Hug).with_align(.Center)) { mut v =>
+                let typed = v.style(ui.Style.plain()
+                    .with_bg(ink(INK_BLACK))
+                    .with_border(1.0, tint(INK_WHITE, 0.6))
+                    .with_color(ink(INK_WHITE))
+                    .with_corners(.Sharp)
+                    .with_pad_xy(6.0, 4.0)
+                    .with_font(ui.Font.sized(13.0, ui.FACE_TABULAR_MONO)))
+                let spec = ui.FieldSpec { w: .Fixed(96.0), h: .Fixed(28.0), style: typed }
+                v.field("seed box", "Seed", s.seed_text, spec) { move text => Msg.SeedTyped { text } }
+                hollow(mut v, "load seed", "LOAD", .LoadSeed)
+            }
+        }
+    }
+    card(mut v, "clock", 458.0, 14.0, 200.0, 66.0, INK_LIME) { mut v =>
+        let label = lettering(mut v, INK_GREY, 11.0, ui.FACE_TABULAR_MONO)
+        let big = lettering(mut v, INK_WHITE, 26.0, ui.FACE_TABULAR_MONO)
+        v.text("label", "CYCLE TIME", label)
+        v.text("tick", "T+${padded(w.tick, 6)}", big)
+    }
+    let dry = w.drought_left > 0
+    // Ends exactly where the grid does.
+    card(mut v, "weather", 670.0, 14.0, GRID_RIGHT - 670.0, 66.0, if dry { INK_HOT } else { INK_LIME }) { mut v =>
+        let label = lettering(mut v, INK_GREY, 11.0, ui.FACE_TABULAR_MONO)
+        let big = lettering(mut v, if dry { INK_HOT } else { INK_WHITE }, 22.0, ui.FACE_BOLD)
+        let season = season_name(w.season())
+        let state = if dry { "$season [DROUGHT ${padded(w.drought_left, 2)}T]" } else { "$season [NOMINAL]" }
+        v.text("label", "ENVIRONMENT // ${if w.broken() { "LEDGER BROKEN" } else { "LEDGER VERIFIED" }}", label)
+        v.text("season", state, big)
+    }
+    card(mut v, "system", SIDE_X, 14.0, SIDE_W, 66.0, INK_GREY) { mut v =>
+        let lime = lettering(mut v, if w.broken() { INK_HOT } else { INK_LIME }, 12.0, ui.FACE_TABULAR_MONO)
+        let grey = lettering(mut v, INK_GREY, 11.0, ui.FACE_TABULAR_MONO)
+        let status = if w.broken() { "SYSTEM_FAULT" } else { "SYSTEM_OK" }
+        let rate = if s.playing { s.speed * TICK_RATE } else { 0 }
+        v.text("status", "$status // SIM ${padded(rate, 3)}Hz", lime)
+        v.text("mode", if s.playing { "MODE RUNNING" } else { "MODE HOLD" }, grey)
+    }
+}
+
+/// The one solid button.
+priv fn primary(mut v: ui.View<Msg>, key: str, label: str, move msg: Msg) {
+    let style = v.style(ui.Style.plain()
+        .with_bg(ink(INK_HOT))
+        .with_hover_bg(ink(0xFF6E45))
+        .with_pressed_bg(ink(INK_WHITE))
+        .with_color(ink(INK_BLACK))
+        .with_corners(.Sharp)
+        .with_pad_xy(14.0, 6.0)
+        .with_font(ui.Font.sized(13.0, ui.FACE_BOLD)))
+    v.button_styled(key, label, style, msg)
+}
+
+/// A dark button with a lime outline.
+priv fn hollow(mut v: ui.View<Msg>, key: str, label: str, move msg: Msg) {
+    let style = v.style(ui.Style.plain()
+        .with_bg(ink(INK_BLACK))
+        .with_border(1.0, ink(INK_LIME))
+        .with_hover_bg(ink(0x26320A))
+        .with_pressed_bg(ink(0x4A6408))
+        .with_color(ink(INK_LIME))
+        .with_corners(.Sharp)
+        .with_pad_xy(9.0, 6.0)
+        .with_font(ui.Font.sized(12.0, ui.FACE_TABULAR_MONO)))
+    v.button_styled(key, label, style, msg)
+}
+
+/// A labelled cluster of buttons.
+priv fn group(mut v: ui.View<Msg>, key: str, title: str, body: |mut ui.View<Msg>| -> ()) {
+    v.col(key, ui.Box.col(5.0).with_w(.Hug)) { mut v =>
+        let label = lettering(mut v, INK_GREY, 11.0, ui.FACE_TABULAR_MONO)
+        v.text("label", title, label)
+        v.row("buttons", ui.Box.row(5.0).with_w(.Hug).with_align(.Center)) { mut v => body(mut v) }
+    }
+}
+
+priv fn divider(mut v: ui.View<Msg>, key: str) {
+    let style = v.style(ui.Style.plain().with_bg(tint(INK_LIME, 0.3)))
+    v.rect(key, ui.Box.fixed(1.0, 40.0).with_style(style))
+}
+
+priv fn controls(s: Session, mut v: ui.View<Msg>) {
+    card(mut v, "controls", GRID_X, 534.0, GRID_W, 66.0, INK_LIME) { mut v =>
+        v.row("groups", ui.Box.row(0.0).with_w(.Fixed(GRID_W - 24.0)).with_align(.Center).with_justify(.SpaceBetween)) { mut v =>
+            group(mut v, "timeline", "[ TIMELINE ]") { mut v =>
+                primary(mut v, "play", if s.playing { "PAUSE" } else { "PLAY" }, .TogglePlay)
+                hollow(mut v, "restart", "RESTART", .Restart)
+                hollow(mut v, "jump back", "-50", .JumpBack)
+                hollow(mut v, "back", "-1", .Back)
+                hollow(mut v, "step", "+1", .Step)
+                hollow(mut v, "jump", "+50", .JumpForward)
+            }
+            divider(mut v, "first")
+            group(mut v, "speed", "[ SIMULATION SPEED ]") { mut v =>
+                hollow(mut v, "slower", "SLOWER", .Slower)
+                let boxed = v.style(ui.Style.plain().with_border(1.0, tint(INK_WHITE, 0.6)))
+                v.col("readout", ui.Box.fixed(46.0, 27.0).with_style(boxed).with_align(.Center).with_justify(.Center)) { mut v =>
+                    let white = lettering(mut v, INK_WHITE, 13.0, ui.FACE_TABULAR_MONO)
+                    v.text("speed", "${s.speed}x", white)
+                }
+                hollow(mut v, "faster", "FASTER", .Faster)
+            }
+            divider(mut v, "second")
+            group(mut v, "seed", "[ SEED CONFIG ]") { mut v =>
+                hollow(mut v, "prev seed", "SEED -", .PrevSeed)
+                hollow(mut v, "next seed", "SEED +", .NextSeed)
+            }
+            divider(mut v, "third")
+            group(mut v, "view", "[ VIEW ]") { mut v =>
+                hollow(mut v, "fit", "FIT", .Fit)
+                hollow(mut v, "bloom", if s.bloom { "GLOW ON" } else { "GLOW OFF" }, .ToggleBloom)
+                hollow(mut v, "compare", if s.comparing { "SINGLE" } else { "COMPARE" }, .ToggleCompare)
+            }
+        }
+    }
+}
+
+priv fn feed(s: Session, mut v: ui.View<Msg>) {
+    card(mut v, "feed", GRID_X, 606.0, GRID_W, 48.0, INK_GREY) { mut v =>
+        let white = lettering(mut v, INK_WHITE, 11.0, ui.FACE_TABULAR_MONO)
+        let grey = lettering(mut v, INK_GREY, 11.0, ui.FACE_TABULAR_MONO)
+        let log = s.timeline.log
+        let from = std.num.max(log.len(), 4) - 4
+        v.row("events", ui.Box.row(20.0)) { mut v =>
+            for i in from..log.len() {
+                let text = describe(log[i])
+                v.text("event${i - from}", text, white)
+            }
+        }
+        let code = hex(s.timeline.world.fingerprint(), 8)
+        v.text("keys", "STATE 0x$code   SPACE play/pause   ARROWS step   WHEEL zoom   DRAG pan", grey)
+    }
+}
+
+pub fn draw_panels(s: Session, mut v: ui.View<Msg>) {
+    header(s, mut v)
+    if s.comparing {
+        draw_compare_panels(s, mut v)
+    } else {
+        species_card(s, mut v, .Prey, 96.0)
+        species_card(s, mut v, .Predator, 200.0)
+        species_card(s, mut v, .Scavenger, 304.0)
+        target_card(s, mut v)
+    }
+    feed(s, mut v)
+    controls(s, mut v)
+}

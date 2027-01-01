@@ -1,0 +1,10 @@
+.blood/
+*.exe
+/build/
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+/evoworld

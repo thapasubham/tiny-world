@@ -1,0 +1,188 @@
+namespace evoworld
+
+// Compare mode: world A and world B side by side, always at the same tick, with
+// their populations plotted together.
+
+/// World B starts from A's seed with this mutation rate, so any difference
+/// between them comes from mutation alone.
+pub const RIVAL_MUTATION: u64 = 60
+pub const MUTATION_STEP: u64 = 10
+
+priv const MINI_CELL: f32 = 11.75
+priv const MAP_Y: f32 = 128.0
+priv const RIGHT_X: f32 = 506.0
+priv const HALF_W: f32 = 470.0
+priv const CHART_Y: f32 = 348.0
+priv const CHART_H: f32 = 180.0
+priv const MAX_POINTS: u64 = 220
+
+/// The first tick at which the two runs' states differ, among those simulated.
+pub fn divergence(a: Timeline, b: Timeline) -> Option<u64> {
+    for i in 0..std.num.min(a.history.len(), b.history.len()) {
+        if a.history[i].print != b.history[i].print { return .Some(i) }
+    }
+    .None
+}
+
+priv fn mini_map(w: World, left: f32, mut out: Vec<ui.engine.TriInst>) {
+    for y in 0..HEIGHT {
+        for x in 0..WIDTH {
+            let g = w.grass[y * WIDTH + x]
+            let colour = ink(if g >= 16 { 0x334A12 } else if g >= 9 { 0x243411 } else if g >= 2 { 0x182110 } else { 0x11150E })
+            let sx = left + x.to_f32() * MINI_CELL
+            let sy = MAP_Y + y.to_f32() * MINI_CELL
+            quad(mut out, sx, sy, MINI_CELL - 1.0, MINI_CELL - 1.0, colour)
+        }
+    }
+    for species in [Species.Prey, Species.Scavenger, Species.Predator] {
+        for o in w.organisms {
+            if o.species != species { continue }
+            let cx = left + (o.x.to_f32() + 0.5) * MINI_CELL
+            let cy = MAP_Y + (o.y.to_f32() + 0.5) * MINI_CELL
+            if species == .Prey {
+                disc(mut out, cx, cy, 3.2, ink(INK_CYAN))
+            } else if species == .Scavenger {
+                disc(mut out, cx, cy, 3.2, ink(INK_AMBER))
+            } else {
+                tri(mut out, (cx, cy - 6.0), (cx + 5.5, cy + 4.5), (cx - 5.5, cy + 4.5), ink(INK_HOT), 0)
+            }
+        }
+    }
+}
+
+priv fn plot(t: Timeline, species: Species, left: f32, top: u64, colour: ui.Color, mut out: Vec<ui.engine.TriInst>) {
+    let n = t.history.len()
+    if n < 2 { return }
+    let stride = std.num.max(n / MAX_POINTS, 1)
+    let width = HALF_W - 24.0
+    let height = CHART_H - 48.0
+    let base = CHART_Y + CHART_H - 12.0
+    let last = (left + 12.0, base - t.history[0].population(species).to_f32() * height / top.to_f32())
+    let i = stride
+    while i < n {
+        let at = (left + 12.0 + i.to_f32() * width / (n - 1).to_f32(), base - t.history[i].population(species).to_f32() * height / top.to_f32())
+        line(mut out, last, at, 1.5, colour)
+        last = at
+        i += stride
+    }
+}
+
+/// One species' population in both worlds, on a shared scale.
+priv fn chart(s: Session, species: Species, left: f32, mut out: Vec<ui.engine.TriInst>) {
+    let top: u64 = 1
+    for x in s.timeline.history { top = std.num.max(top, x.population(species)) }
+    for x in s.rival.history { top = std.num.max(top, x.population(species)) }
+    quad(mut out, left + 12.0, CHART_Y + CHART_H - 12.0, HALF_W - 24.0, 1.0, tint(INK_WHITE, 0.25))
+    let colour = ink(if species == .Prey { INK_CYAN } else { INK_HOT })
+    plot(s.timeline, species, left, top, colour, mut out)
+    plot(s.rival, species, left, top, ink(INK_WHITE), mut out)
+    // A mark where the runs parted.
+    if divergence(s.timeline, s.rival) is .Some(tick) {
+        let n = s.timeline.history.len()
+        if n >= 2 {
+            let x = left + 12.0 + tick.to_f32() * (HALF_W - 24.0) / (n - 1).to_f32()
+            let y = CHART_Y + 36.0
+            let dash: u64 = 0
+            while dash < 14 {
+                quad(mut out, x, y + dash.to_f32() * 9.5, 1.5, 5.0, ink(INK_LIME))
+                dash += 1
+            }
+        }
+    }
+}
+
+pub fn compare_shapes(s: Session, mut out: Vec<ui.engine.TriInst>) {
+    mini_map(s.timeline.world, GRID_X, mut out)
+    mini_map(s.rival.world, RIGHT_X, mut out)
+    chart(s, .Prey, GRID_X, mut out)
+    chart(s, .Predator, RIGHT_X, mut out)
+}
+
+priv fn map_label(mut v: ui.View<Msg>, key: str, x: f32, name: str, w: World) {
+    card(mut v, key, x, 96.0, HALF_W, 28.0, INK_LIME) { mut v =>
+        let white = lettering(mut v, INK_WHITE, 11.0, ui.FACE_TABULAR_MONO)
+        let seed = padded(w.config.seed, 4)
+        let rate = padded(w.config.mutation, 3)
+        let dry = if w.drought_left > 0 { " // DROUGHT" } else { "" }
+        v.text("name", "$name // SEED $seed // MUTATION $rate%$dry", white)
+    }
+}
+
+priv fn world_card(mut v: ui.View<Msg>, key: str, y: f32, name: str, w: World) {
+    card(mut v, key, 992.0, y, 276.0, 142.0, INK_LIME) { mut v =>
+        let head = lettering(mut v, INK_LIME, 11.0, ui.FACE_BOLD)
+        let cyan = lettering(mut v, INK_CYAN, 20.0, ui.FACE_TABULAR_MONO)
+        let hot = lettering(mut v, INK_HOT, 20.0, ui.FACE_TABULAR_MONO)
+        let grey = lettering(mut v, INK_GREY, 11.0, ui.FACE_TABULAR_MONO)
+        v.text("title", name, head)
+        let amber = lettering(mut v, INK_AMBER, 11.0, ui.FACE_TABULAR_MONO)
+        v.text("scavengers", "SCAVENGERS ${padded(w.count(.Scavenger), 4)}", amber)
+        v.text("prey", "PREY    ${padded(w.count(.Prey), 4)}", cyan)
+        v.text("prey genes", w.gene_summary(.Prey), grey)
+        v.text("hunters", "HUNTERS ${padded(w.count(.Predator), 4)}", hot)
+        v.text("hunter genes", w.gene_summary(.Predator), grey)
+    }
+}
+
+priv fn signed(a: u64, b: u64) -> str {
+    if b >= a { "+${b - a}" } else { "-${a - b}" }
+}
+
+priv fn divergence_card(s: Session, mut v: ui.View<Msg>) {
+    card(mut v, "divergence", 992.0, 396.0, 276.0, 258.0, INK_WHITE) { mut v =>
+        let head = lettering(mut v, INK_WHITE, 11.0, ui.FACE_BOLD)
+        let big = lettering(mut v, INK_LIME, 22.0, ui.FACE_TABULAR_MONO)
+        let mono = lettering(mut v, INK_WHITE, 11.0, ui.FACE_TABULAR_MONO)
+        let a = s.timeline.world
+        let b = s.rival.world
+        v.text("title", "DIVERGENCE", head)
+        if divergence(s.timeline, s.rival) is .Some(tick) {
+            v.text("tick", "T+${padded(tick, 6)}", big)
+        } else {
+            v.text("tick", "IDENTICAL", big)
+        }
+        v.text("prey", "B-A PREY    ${signed(a.count(.Prey), b.count(.Prey))}", mono)
+        v.text("hunters", "B-A HUNTERS ${signed(a.count(.Predator), b.count(.Predator))}", mono)
+        v.text("edit", "// CHANGE WORLD B", head)
+        v.row("seed", ui.Box.row(6.0).with_align(.Center)) { mut v =>
+            hollow(mut v, "less seed", "SEED -", .RivalPrevSeed)
+            hollow(mut v, "more seed", "SEED +", .RivalNextSeed)
+        }
+        v.row("mutation", ui.Box.row(6.0).with_align(.Center)) { mut v =>
+            hollow(mut v, "less mutation", "MUTATION -", .LessMutation)
+            hollow(mut v, "more mutation", "MUTATION +", .MoreMutation)
+        }
+    }
+}
+
+/// Which line is which, beside the chart's title.
+priv fn chart_key(mut v: ui.View<Msg>, rgb: u32) {
+    let a = lettering(mut v, rgb, 11.0, ui.FACE_TABULAR_MONO)
+    let b = lettering(mut v, INK_WHITE, 11.0, ui.FACE_TABULAR_MONO)
+    let mark = lettering(mut v, INK_LIME, 11.0, ui.FACE_TABULAR_MONO)
+    v.text("a", "-- WORLD A", a)
+    v.text("b", "-- WORLD B", b)
+    v.text("split", "¦ FIRST DIFFERENCE", mark)
+}
+
+pub fn draw_compare_panels(s: Session, mut v: ui.View<Msg>) {
+    map_label(mut v, "label a", GRID_X, "WORLD A", s.timeline.world)
+    map_label(mut v, "label b", RIGHT_X, "WORLD B", s.rival.world)
+    card(mut v, "prey chart", GRID_X, CHART_Y, HALF_W, CHART_H, INK_CYAN) { mut v =>
+        let head = lettering(mut v, INK_CYAN, 11.0, ui.FACE_BOLD)
+        v.row("key", ui.Box.row(16.0).with_align(.Center)) { mut v =>
+            v.text("title", "PREY POPULATION", head)
+            chart_key(mut v, INK_CYAN)
+        }
+    }
+    card(mut v, "hunter chart", RIGHT_X, CHART_Y, HALF_W, CHART_H, INK_HOT) { mut v =>
+        let head = lettering(mut v, INK_HOT, 11.0, ui.FACE_BOLD)
+        v.row("key", ui.Box.row(16.0).with_align(.Center)) { mut v =>
+            v.text("title", "HUNTER POPULATION", head)
+            chart_key(mut v, INK_HOT)
+        }
+    }
+    world_card(mut v, "world a", 96.0, "WORLD A", s.timeline.world)
+    world_card(mut v, "world b", 246.0, "WORLD B", s.rival.world)
+    divergence_card(s, mut v)
+}

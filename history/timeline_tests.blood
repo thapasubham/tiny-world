@@ -1,0 +1,25 @@
+namespace evoworld
+
+fn matches_fresh_run(t: Timeline) -> bool {
+    let fresh = Timeline.new(t.world.config)
+    fresh.seek(t.world.tick)
+    if t.world.fingerprint() != fresh.world.fingerprint() || t.world.rng != fresh.world.rng { return false }
+    if t.log.len() != fresh.log.len() || t.history.len() != fresh.history.len() { return false }
+    for i in 0..t.log.len() {
+        if t.log[i] != fresh.log[i] { return false }
+    }
+    for i in 0..t.history.len() {
+        if t.history[i].prey != fresh.history[i].prey || t.history[i].predators != fresh.history[i].predators || t.history[i].print != fresh.history[i].print { return false }
+    }
+    true
+}
+
+test "rewinding and replaying matches a fresh run" {
+    let t = Timeline.new(Config { seed: 5 })
+    t.seek(230)
+    for target in [229u64, 200, 199, 51, 50, 49, 0, 180, 37, 260] {
+        t.seek(target)
+        assert t.world.tick == target
+        assert matches_fresh_run(t)
+    }
+}

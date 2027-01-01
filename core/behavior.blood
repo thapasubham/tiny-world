@@ -1,0 +1,266 @@
+namespace evoworld
+
+// What one organism does on its turn.
+
+priv const SATED: u64 = 170
+priv const DIGEST: u64 = 12
+
+/// A predator on top of its prey catches it one time in this many.
+priv const CATCH_ODDS: u64 = 6
+
+/// Grass this tall hides prey from predators.
+priv const COVER: u64 = 9
+
+/// With scavengers about, every this many ticks one unit of what a grazer or
+/// hunter spends on living is dropped as detritus instead of vanishing.
+priv const WASTE_EVERY: u64 = 8
+
+priv fn metabolism(species: Species, g: Genes) -> u64 {
+    match species {
+        .Prey => 1 + g.sense / 3 + g.bite / 8,
+        .Predator => 1 + g.sense / 4,
+        // Cheap to run: its food is thin.
+        .Scavenger => 1,
+    }
+}
+
+fn World.live(mut w: World, i: u64) {
+    let species = w.organisms[i].species
+    let energy = w.organisms[i].energy
+    let cost = metabolism(species, w.organisms[i].genes)
+    // The dropped unit is part of the cost, so the creature pays the same.
+    let waste = if w.config.scavengers > 0 && species != .Scavenger && energy > 0 && (w.tick + w.organisms[i].id) % WASTE_EVERY == 0 { 1u64 } else { 0 }
+    w.leave(i, mut energy, waste)
+    let sink = w.energy_out
+    burn(mut energy, mut sink, cost - waste)
+    w.organisms[i].energy = energy
+    w.energy_out = sink
+    w.organisms[i].age += 1
+    if energy == 0 {
+        w.kill(i, .Starved)
+        return
+    }
+    if w.organisms[i].age > MAX_AGE {
+        w.kill(i, .OldAge)
+        return
+    }
+    match species {
+        .Prey => w.forage(i),
+        .Predator => w.hunt(i),
+        .Scavenger => w.scavenge(i),
+    }
+    w.reproduce(i)
+}
+
+fn World.kill(mut w: World, i: u64, cause: Cause) {
+    let id = w.organisms[i].id
+    let species = w.organisms[i].species
+    let energy = w.organisms[i].energy
+    if w.config.scavengers > 0 {
+        w.leave(i, mut energy, energy)
+    }
+    w.energy_out += energy
+    w.organisms[i].energy = 0
+    w.organisms[i].alive = false
+    match species {
+        .Prey => { w.prey.died += 1 }
+        .Predator => { w.predators.died += 1 }
+        .Scavenger => { w.scavengers.died += 1 }
+    }
+    w.events.push(Event { tick: w.tick, what: .Died { id, species, cause } })
+}
+
+priv fn gap(a: u64, b: u64) -> u64 { if a > b { a - b } else { b - a } }
+
+priv fn distance(ax: u64, ay: u64, bx: u64, by: u64) -> u64 { std.num.max(gap(ax, bx), gap(ay, by)) }
+
+priv fn toward(from: u64, to: u64) -> u64 {
+    if to > from { from + 1 } else if to < from { from - 1 } else { from }
+}
+
+priv fn away(from: u64, threat: u64, limit: u64) -> u64 {
+    if threat >= from && from > 0 { from - 1 } else if threat <= from && from + 1 < limit { from + 1 } else { from }
+}
+
+/// Thickets are fixed 3x3 patches covering about a tenth of the map.
+pub fn thicket(x: u64, y: u64) -> bool { (x / 3 * 7 + y / 3 * 11) % 10 == 0 }
+
+/// Prey in a thicket or in tall grass cannot be seen by predators.
+pub fn World.hidden(w: World, x: u64, y: u64) -> bool {
+    thicket(x, y) || w.grass[y * WIDTH + x] >= COVER
+}
+
+/// Index of the closest living organism of `species` within `range`.
+fn World.nearest(w: World, i: u64, species: Species, range: u64) -> Option<u64> {
+    let my_x = w.organisms[i].x
+    let my_y = w.organisms[i].y
+    let found: Option<u64> = .None
+    let best = range + 1
+    for j in 0..w.organisms.len() {
+        if !w.organisms[j].alive || w.organisms[j].species != species || j == i { continue }
+        let x = w.organisms[j].x
+        let y = w.organisms[j].y
+        if species == .Prey && w.hidden(x, y) { continue }
+        let d = distance(my_x, my_y, x, y)
+        if d < best {
+            best = d
+            found = .Some(j)
+        }
+    }
+    found
+}
+
+fn World.wander(mut w: World, i: u64) {
+    let dx = w.rng.below(3)
+    let dy = w.rng.below(3)
+    let x = w.organisms[i].x
+    let y = w.organisms[i].y
+    w.organisms[i].x = std.num.min(WIDTH - 1, std.num.max(x + dx, 1) - 1)
+    w.organisms[i].y = std.num.min(HEIGHT - 1, std.num.max(y + dy, 1) - 1)
+}
+
+fn World.forage(mut w: World, i: u64) {
+    let from_x = w.organisms[i].x
+    let from_y = w.organisms[i].y
+    let sense = w.organisms[i].genes.sense
+    let bite = w.organisms[i].genes.bite
+    if w.nearest(i, .Predator, sense) is .Some(j) {
+        let threat_x = w.organisms[j].x
+        let threat_y = w.organisms[j].y
+        w.organisms[i].x = away(from_x, threat_x, WIDTH)
+        w.organisms[i].y = away(from_y, threat_y, HEIGHT)
+    } else {
+        // Head for the richest cell in sight; ties keep the first one found.
+        let best = w.grass[from_y * WIDTH + from_x]
+        let tx = from_x
+        let ty = from_y
+        for y in std.num.max(from_y, sense) - sense..std.num.min(HEIGHT, from_y + sense + 1) {
+            for x in std.num.max(from_x, sense) - sense..std.num.min(WIDTH, from_x + sense + 1) {
+                if w.grass[y * WIDTH + x] > best {
+                    best = w.grass[y * WIDTH + x]
+                    tx = x
+                    ty = y
+                }
+            }
+        }
+        if best == 0 {
+            w.wander(i)
+        } else {
+            w.organisms[i].x = toward(from_x, tx)
+            w.organisms[i].y = toward(from_y, ty)
+        }
+    }
+    let cell = w.organisms[i].y * WIDTH + w.organisms[i].x
+    let grass = w.grass[cell]
+    let energy = w.organisms[i].energy
+    transfer(mut grass, mut energy, bite, ENERGY_CAP)
+    w.grass[cell] = grass
+    w.organisms[i].energy = energy
+}
+
+fn World.hunt(mut w: World, i: u64) {
+    if w.organisms[i].resting > 0 {
+        w.organisms[i].resting -= 1
+        w.wander(i)
+        return
+    }
+    if w.organisms[i].energy >= SATED {
+        w.wander(i)
+        return
+    }
+    let .Some(j) = w.nearest(i, .Prey, w.organisms[i].genes.sense) else {
+        w.wander(i)
+        return
+    }
+    let target_x = w.organisms[j].x
+    let target_y = w.organisms[j].y
+    w.organisms[i].x = toward(w.organisms[i].x, target_x)
+    w.organisms[i].y = toward(w.organisms[i].y, target_y)
+    let close = distance(w.organisms[i].x, w.organisms[i].y, target_x, target_y) <= 1
+    if close && w.rng.below(CATCH_ODDS) == 0 {
+        let prey = w.organisms[j].energy
+        let predator = w.organisms[i].energy
+        let sink = w.energy_out
+        devour(mut prey, mut predator, mut sink)
+        w.organisms[j].energy = prey
+        w.organisms[i].energy = predator
+        w.energy_out = sink
+        w.kill(j, .Eaten { by: w.organisms[i].id })
+        w.organisms[i].resting = DIGEST
+    }
+}
+
+/// Moves up to `want` of `energy` into the carrion under organism `i`.
+fn World.leave(mut w: World, i: u64, mut energy: u64, want: u64) {
+    let cell = w.organisms[i].y * WIDTH + w.organisms[i].x
+    let carrion = w.carrion[cell]
+    let sink = w.energy_out
+    shed(mut energy, mut carrion, mut sink, want)
+    w.carrion[cell] = carrion
+    w.energy_out = sink
+}
+
+fn World.scavenge(mut w: World, i: u64) {
+    let from_x = w.organisms[i].x
+    let from_y = w.organisms[i].y
+    // It smells carrion twice as far as its sense.
+    let sense = w.organisms[i].genes.sense * 2
+    let best = w.carrion[from_y * WIDTH + from_x]
+    let tx = from_x
+    let ty = from_y
+    for y in std.num.max(from_y, sense) - sense..std.num.min(HEIGHT, from_y + sense + 1) {
+        for x in std.num.max(from_x, sense) - sense..std.num.min(WIDTH, from_x + sense + 1) {
+            if w.carrion[y * WIDTH + x] > best {
+                best = w.carrion[y * WIDTH + x]
+                tx = x
+                ty = y
+            }
+        }
+    }
+    if best == 0 {
+        w.wander(i)
+    } else {
+        w.organisms[i].x = toward(from_x, tx)
+        w.organisms[i].y = toward(from_y, ty)
+    }
+    let cell = w.organisms[i].y * WIDTH + w.organisms[i].x
+    let carrion = w.carrion[cell]
+    let energy = w.organisms[i].energy
+    transfer(mut carrion, mut energy, w.organisms[i].genes.bite, ENERGY_CAP)
+    w.carrion[cell] = carrion
+    w.organisms[i].energy = energy
+}
+
+fn World.mutate(mut w: World, value: u64, step: u64, lo: u64, hi: u64) -> u64 {
+    if w.rng.below(100) >= w.config.mutation { return value }
+    let next = if w.rng.below(2) == 0 { value + step } else { std.num.max(value, step) - step }
+    std.num.clamp(next, lo, hi)
+}
+
+fn World.reproduce(mut w: World, i: u64) {
+    // Genes are small; the rest is read field by field before the push below,
+    // which may move the list.
+    let genes = w.organisms[i].genes
+    if w.organisms[i].energy < genes.split_at || w.organisms.len() >= MAX_ORGANISMS { return }
+    let id = w.organisms[i].id
+    let species = w.organisms[i].species
+    let x = w.organisms[i].x
+    let y = w.organisms[i].y
+    let sense = w.mutate(genes.sense, 1, 1, 7)
+    let bite = if species != .Predator { w.mutate(genes.bite, 2, 4, 20) } else { 0 }
+    let split_at = w.mutate(genes.split_at, 10, 40, ENERGY_CAP - 10)
+    let parent = w.organisms[i].energy
+    let energy = split(mut parent)
+    w.organisms[i].energy = parent
+    w.organisms.push(Organism {
+        id: w.next_id, parent: id, species, x, y, energy,
+        age: 0, born_at: w.tick, genes: Genes { sense, bite, split_at }, alive: true, resting: 0,
+    })
+    match species {
+        .Prey => { w.prey.born += 1 }
+        .Predator => { w.predators.born += 1 }
+        .Scavenger => { w.scavengers.born += 1 }
+    }
+    w.events.push(Event { tick: w.tick, what: .Born { id: w.next_id, parent: id, species } })
+    w.next_id += 1
+}
